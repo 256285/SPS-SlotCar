@@ -1,6 +1,7 @@
 #include "include/track.h"
 #include "include/logging.h"        // SAMPLE_RATE_HZ
 
+
 static Segment seg[MAX_SEGMENTS];   // sem se ukládá jízda
 static MapSeg  lapMap[MAX_SEGMENTS];// hotová mapa kola
 static uint8_t segCount = 0;        // poslední prvek je otevřený úsek
@@ -108,13 +109,14 @@ static void buildMap(uint8_t m)                  // mapa = seg[1]..seg[m-1]
         lapMap[i].yawSum =
             seg[1 + i].yawSum;
 
-        lapMap[i].predictedLen =
+       lapMap[i].predictedLen =
             seg[1 + i].len;
 
         pos += l;
     }
 
     lapMm = pos;
+
 }
 
 
@@ -122,6 +124,15 @@ static void buildMap(uint8_t m)                  // mapa = seg[1]..seg[m-1]
 
 static void initRaceTracking(void)
 {
+    int j;
+        for (j = 0; j < mapCnt; j++)
+    {
+        if (lapMap[j].type == STRAIGHT)
+        {
+            lapMap[j].predictedLen =
+                (uint16_t)(((uint32_t)lapMap[j].len * STRAIGHT_PREDICT_PCT) / 100);
+        }
+    }
     if (mapCnt == 0)
         return;
 
@@ -189,6 +200,13 @@ static void updatePrediction(uint8_t index, uint16_t actualTicks)
             (3UL * predicted + actualTicks + 2UL)
             / 4UL
         );
+        //debug logovani
+        /*
+        UART_send_int(index);        UART_send_string(",");
+        UART_send_int(actualTicks);  UART_send_string(",");
+        UART_send_int(lapMap[index].predictedLen);
+        UART_send_string("\r\n");
+        */
 }
 
 

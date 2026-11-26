@@ -7,6 +7,7 @@
 
 
 #include "include/motor.h"
+#include "include/LED.h"
 
 /*
  * Motor_init - nastaví piny H můstku a spustí PWM na ENABLE (P8.4 = TA0.4)
@@ -30,9 +31,20 @@ void Motor_init(void)
  * Motor_setSpeed - nastaví střídu PWM na ENABLE
  * percent - 0 = stop, 1 - 100 = rozsah původního PWM 60 - 100 %
  */
+void Motor_brake(void)
+{
+    LED_RL_ON();
+    LED_RR_ON();
+    TA0CCR4 = 0;        // bez pohonu
+    H_MODE1_ON();       // aktivní brzda DRV8801
+}
+
 void Motor_setSpeed(uint8_t percent)
 {
     uint16_t scaled;
+    LED_RL_OFF();
+    LED_RR_OFF();
+    H_MODE1_OFF();      // vždy pustit brzdu
 
     if (percent > 100)
         percent = 100;

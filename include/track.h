@@ -26,10 +26,11 @@ typedef struct
 #define MAX_SEGMENTS     60
 #define SIG_MM           1700   // délka podpisu trati
 #define MIN_SEG_SAMPLES  5
-#define LEN_TOL_PCT      24
+#define LEN_TOL_PCT      26
 #define LEN_TOL_ABS_MM   300
 #define REF_SPEED_MM_S   1000
 #define WARMUP_SAMPLES   150
+#define STRAIGHT_PREDICT_PCT   50
 
 static uint16_t warmup = 0;
 

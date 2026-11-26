@@ -42,5 +42,5 @@
 
 void Motor_init(void);
 void Motor_setSpeed(uint8_t percent);   // 0 = stop, 1 - 100 = normalizovaná rychlost
-
+void Motor_brake(void);
 #endif /* MOTOR_H_ */

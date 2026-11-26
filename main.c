@@ -9,17 +9,24 @@
 #include "include/logging.h"
 #include "include/track.h"
 
+
 #define I2C_RX_BUFFER_SIZE       6
 
 #define TURN_ON_THRESHOLD        4000
 #define TURN_OFF_THRESHOLD       1200
 
-#define SPEED_LEARN              15                 // původní PWM ~65 = odhad 1m/s
-#define SPEED_RACE_STRAIGHT      30                 // původní 65 odpovídá 12,5
-#define SPEED_RACE_TURN          8
+#define SPEED_LEARN              15
+#define SPEED_RACE_STRAIGHT      40
+#define SPEED_RACE_TURN          15
 
-#define BRAKE_LEAD_TICKS         300
-#define TURN_ACCEL_PERCENT       80
+#define BRAKE_PCT                15     // % délky rovinky, kde se brzdí
+#define BRAKE_MIN_TICKS          4
+#define BRAKE_MAX_TICKS          100
+#define COAST_PCT                5      // % délky rovinky na dojezd pomalou rychlostí
+#define COAST_MIN_TICKS          2
+#define COAST_MAX_TICKS          10
+
+#define TURN_ACCEL_PERCENT       90     // část zatáčky, od které se zrychluje
 
 #define GYRO_CAL_SAMPLES         32
 #define GYRO_WARMUP_SAMPLES      20
@@ -244,6 +251,12 @@ static void calibrateYawOffset(void)
     yawOffset = (int16_t)(offsetSum / GYRO_CAL_SAMPLES);
 }
 
+static uint16_t clampU16(uint32_t v, uint16_t lo, uint16_t hi)
+{
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return (uint16_t)v;
+}
 
 /* Turn detection */
 
@@ -321,10 +334,8 @@ static void updateOutputs(void)
         // Left
 
         LED_FL_ON();
-        LED_RL_ON();
-
         LED_FR_OFF();
-        LED_RR_OFF();
+        
 
         break;
 
@@ -334,10 +345,8 @@ static void updateOutputs(void)
         // Right
 
         LED_FR_ON();
-        LED_RR_ON();
-
         LED_FL_OFF();
-        LED_RL_OFF();
+        
 
         break;
 
@@ -347,9 +356,8 @@ static void updateOutputs(void)
         // Straight
 
         LED_FL_OFF();
-        LED_RL_OFF();
         LED_FR_OFF();
-        LED_RR_OFF();
+        
 
         break;
     }
@@ -375,30 +383,49 @@ static void updateOutputs(void)
 
 
     /* Straight */
-
+    
+    
     if (currentType == STRAIGHT)
-    {
-        predictedTicks =
-            Track_predictedTicks();
+    {   
+        uint16_t brakeLead, coastLead;
 
-        segmentTicks =
-            Track_segmentTicks();
+        predictedTicks = Track_predictedTicks();
+        segmentTicks   = Track_segmentTicks();
 
+        brakeLead = clampU16(((uint32_t)predictedTicks * BRAKE_PCT) / 100,
+                            BRAKE_MIN_TICKS, BRAKE_MAX_TICKS);
+        coastLead = clampU16(((uint32_t)predictedTicks * COAST_PCT) / 100,
+                            COAST_MIN_TICKS, COAST_MAX_TICKS);
 
-        /* Brake before turn */
-
-        if ((nextType != STRAIGHT)
-            && (predictedTicks > BRAKE_LEAD_TICKS)
-            && (segmentTicks >=
-                predictedTicks - BRAKE_LEAD_TICKS))
+       if (nextType != STRAIGHT && predictedTicks > 0)
         {
-            Motor_setSpeed(SPEED_RACE_TURN);
+            // Pokud je rovinka extrémně krátká, začni brzdit hned nebo vynech coasting
+            uint16_t totalBrakeZone = coastLead + brakeLead;
+            
+            if (predictedTicks <= totalBrakeZone)
+            {
+                // Krátká rovinka -> brzdíme okamžitě od začátku nebo použijeme mírnější rychlost
+                Motor_brake();
+            }
+            else if (segmentTicks + coastLead >= predictedTicks)
+            {
+                Motor_setSpeed(SPEED_RACE_TURN);                  // dojezd
+            }
+            else if (segmentTicks + coastLead + brakeLead >= predictedTicks)
+            {
+                Motor_brake();                                    // brzdění
+            }
+            else
+            {
+                Motor_setSpeed(SPEED_RACE_STRAIGHT);
+            }
         }
         else
         {
             Motor_setSpeed(SPEED_RACE_STRAIGHT);
         }
-    }
+    
+  }
 
 
     /* Turn */
@@ -407,7 +434,8 @@ static void updateOutputs(void)
     {
         /* Accelerate before exit */
 
-        if (Track_turnProgressReached(TURN_ACCEL_PERCENT))
+
+        if (Track_turnProgressReached(TURN_ACCEL_PERCENT) && nextType == STRAIGHT)
         {
             Motor_setSpeed(SPEED_RACE_STRAIGHT);
         }
@@ -417,6 +445,7 @@ static void updateOutputs(void)
         }
     }
 }
+
 
 
 /* I2C interrupt */

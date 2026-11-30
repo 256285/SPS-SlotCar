@@ -11,12 +11,11 @@
 
 #include "stdint.h"
 #include <msp430.h>
-// macros definition
 
 
 // functions prototypes
 void ADC_init(void);
+uint16_t ADC_readCurrent(void);
 
-// variables
 
 #endif /* ADC_H_ */

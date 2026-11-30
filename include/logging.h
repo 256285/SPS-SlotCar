@@ -4,15 +4,21 @@
 #include <stdint.h>
 
 #define SAMPLE_RATE_HZ   100
-#define LOG_SIZE         4000
+#define LOG_RATE_DIV     2       // logovací perioda = 20 ms
+#define LOG_SIZE         2500
 
-void     Log_init(void);          // nastaví timer, vynuluje pole
-uint8_t  Log_sampleReady(void);   // 1, pokud je čas na další vzorek (a příznak smaže)
-void     Log_add(int16_t value);  // uloží vzorek, po zaplnění nedělá nic
+void     Log_init(void);
+uint8_t  Log_sampleReady(void);
+
+void     Log_add(int16_t yaw, uint16_t current);
+
 uint8_t  Log_isFull(void);
 uint16_t Log_count(void);
-int16_t  Log_get(uint16_t index);
+
+int16_t  Log_getYaw(uint16_t index);
+uint16_t Log_getCurrent(uint16_t index);
+
 void     Log_reset(void);
-void Log_send(void);
+void     Log_send(void);
 
 #endif /* LOGGING_H_ */

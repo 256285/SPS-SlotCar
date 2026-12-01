@@ -22,18 +22,18 @@
 
 #define SPEED_LEARN              15
 #define SPEED_RACE_SHORT         40     // rychlost krátké rovinky
-#define SPEED_RACE_LONG          50     // rychlost dlouhé rovinky
+#define SPEED_RACE_LONG          65     // rychlost dlouhé rovinky
 #define SPEED_RACE_TURN          15
 #define SPEED_LOST               18     // bezpečná rychlost při ztrátě
 
 
 /* Short straight */
 
-#define BRAKE_SHORT_PCT          13     // aktivní brzdění krátké rovinky
-#define BRAKE_SHORT_MIN_TICKS    3
-#define BRAKE_SHORT_MAX_TICKS    40
+#define BRAKE_SHORT_PCT          4     // aktivní brzdění krátké rovinky
+#define BRAKE_SHORT_MIN_TICKS    2
+#define BRAKE_SHORT_MAX_TICKS    5
 
-#define COAST_SHORT_PCT          5      // dojezd krátké rovinky
+#define COAST_SHORT_PCT          8      // dojezd krátké rovinky
 #define COAST_SHORT_MIN_TICKS    10
 #define COAST_SHORT_MAX_TICKS    15
 
@@ -41,15 +41,15 @@
 /* Long straight */
 
 #define BRAKE_LONG_PCT           26     // aktivní brzdění dlouhé rovinky
-#define BRAKE_LONG_MIN_TICKS     15
-#define BRAKE_LONG_MAX_TICKS     100
+#define BRAKE_LONG_MIN_TICKS     18
+#define BRAKE_LONG_MAX_TICKS     40
 
 #define COAST_LONG_PCT           10      // dojezd dlouhé rovinky
 #define COAST_LONG_MIN_TICKS     6
 #define COAST_LONG_MAX_TICKS     15
 
 
-#define TURN_ACCEL_PERCENT       100     // část zatáčky, od které se zrychluje
+#define TURN_ACCEL_PERCENT       90     // část zatáčky, od které se zrychluje
 
 #define LOST_LED_TICKS           25     // půlperioda blikání modré LED
 
@@ -287,6 +287,22 @@ int main(void)
                     yaw,
                     motorCurrent
                 );
+            static uint8_t lastIDX = 0xFF;
+            uint8_t idx;
+            idx = Track_currentIndex();
+            if(Track_isDone()&& idx != lastIDX)
+            {
+                lastIDX = idx;
+                UART_send_int(Track_raceLapCount());
+                UART_send_string(",");
+                UART_send_int(idx);
+                UART_send_string(",");
+                UART_send_int(Track_currentType());
+                UART_send_string(",");
+                UART_send_int(Track_predictedTicks());
+                UART_send_string(",");
+            }
+
 
 
 #if LOG_DUMP_AFTER_MAP
@@ -317,6 +333,7 @@ int main(void)
 
         updateOutputs();
     }
+    
 }
 
 
@@ -834,13 +851,13 @@ static void updateOutputs(void)
                 == STRAIGHT_LONG)
             {
                 Motor_setSpeed(
-                    SPEED_RACE_LONG
+                    (SPEED_RACE_SHORT + SPEED_RACE_TURN)/2
                 );
             }
             else
             {
                 Motor_setSpeed(
-                    SPEED_RACE_SHORT
+                    (SPEED_RACE_SHORT + SPEED_RACE_TURN)/2
                 );
             }
         }

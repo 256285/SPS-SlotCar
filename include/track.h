@@ -46,18 +46,18 @@ typedef struct
 
 #define MAX_SEGMENTS              60
 #define SIG_MM                    1700   // délka podpisu trati
-#define MIN_SEG_SAMPLES           5      // potvrzení změny segmentu
+#define MIN_SEG_SAMPLES            4     // potvrzení změny segmentu
 #define LEN_TOL_PCT               26     // tolerance délky podpisu
 #define LEN_TOL_ABS_MM            300    // minimální tolerance podpisu
 #define REF_SPEED_MM_S            1000   // rychlost učicího kola
-#define WARMUP_SAMPLES            150    // rozjezd před mapováním
-#define STRAIGHT_PREDICT_PCT      40     // první odhad času závodní rovinky
+#define WARMUP_SAMPLES            120    // rozjezd před mapováním
+#define STRAIGHT_PREDICT_PCT      50     // první odhad času závodní rovinky
 
-#define LONG_STRAIGHT_MIN_MM      450    // hranice dlouhé rovinky
+#define LONG_STRAIGHT_MIN_MM      750    // hranice dlouhé rovinky
 
-#define LOST_MISMATCH_TICKS       60      // doba neočekávaného stavu
+#define LOST_MISMATCH_TICKS       150      // doba neočekávaného stavu
 #define TURN_OVERRUN_PCT          250    // max. yawSum zatáčky proti mapě
-#define STRAIGHT_OVERRUN_PCT      300    // max. čas rovinky proti predikci
+#define STRAIGHT_OVERRUN_PCT      500    // max. čas rovinky proti predikci
 
 #define RELOC_HISTORY_LEN         4      // počet celých segmentů pro hledání
 #define RELOC_TURN_TOL_PCT        40     // tolerance yawSum zatáčky

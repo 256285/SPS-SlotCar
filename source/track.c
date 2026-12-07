@@ -42,6 +42,9 @@ static uint8_t racePendingType = 0xFF;
 static uint8_t racePendingCnt = 0;
 static uint32_t racePendingYawSum = 0;
 
+static uint8_t raceSkipCnt = 0;
+static uint32_t raceSkipYawSum = 0;
+
 static uint8_t raceMismatchType = 0xFF;
 static uint8_t raceMismatchCnt = 0;
 static uint32_t raceMismatchYawSum = 0;
@@ -432,10 +435,14 @@ static void updatePrediction(uint8_t index,
     predicted =
         lapMap[index].predictedLen;
 
+    /* Strop: závodní průjezd nemá být delší než v učícím kole */
+    //if (actualTicks > lapMap[index].len)
+       // actualTicks = lapMap[index].len;
+
     lapMap[index].predictedLen =
         (uint16_t)(
-            (3UL * predicted
-            + actualTicks
+            (2UL * predicted
+            +2UL* actualTicks
             + 2UL)
             / 4UL
         );
@@ -458,11 +465,13 @@ static void clearRaceCandidates(void)
     racePendingCnt = 0;
     racePendingYawSum = 0;
 
+    raceSkipCnt = 0;
+    raceSkipYawSum = 0;
+
     raceMismatchType = 0xFF;
     raceMismatchCnt = 0;
     raceMismatchYawSum = 0;
 }
-
 
 static void startRelocalization(uint8_t state,
                                 uint16_t len,
@@ -1048,100 +1057,111 @@ static void updateRaceTracking(uint8_t state,
     }
 
 
-    /* Expected next segment */
+   /* Expected next segment */
 
     if (state == nextType)
     {
+        raceSkipCnt = 0;
+        raceSkipYawSum = 0;
+
         if (raceMismatchCnt)
         {
-            raceTicks +=
-                raceMismatchCnt;
+            raceTicks += raceMismatchCnt;
+            raceYawSum += raceMismatchYawSum;
 
-            raceYawSum +=
-                raceMismatchYawSum;
-
-
-            raceMismatchType =
-                0xFF;
-
-            raceMismatchCnt =
-                0;
-
-            raceMismatchYawSum =
-                0;
+            raceMismatchType = 0xFF;
+            raceMismatchCnt = 0;
+            raceMismatchYawSum = 0;
         }
-
 
         if (racePendingType == state)
         {
             racePendingCnt++;
-
-            racePendingYawSum +=
-                yawAbs;
+            racePendingYawSum += yawAbs;
         }
         else
         {
-            raceTicks +=
-                racePendingCnt;
+            raceTicks += racePendingCnt;
+            raceYawSum += racePendingYawSum;
 
-            raceYawSum +=
-                racePendingYawSum;
-
-
-            racePendingType =
-                state;
-
-            racePendingCnt =
-                1;
-
-            racePendingYawSum =
-                yawAbs;
+            racePendingType = state;
+            racePendingCnt = 1;
+            racePendingYawSum = yawAbs;
         }
 
-
-        if (racePendingCnt
-            < MIN_SEG_SAMPLES)
-        {
+        if (racePendingCnt < MIN_SEG_SAMPLES)
             return;
-        }
-
 
         /* Transition confirmed */
-
         if (skipPredictionOnce)
-        {
-            skipPredictionOnce =
-                0;
-        }
+            skipPredictionOnce = 0;
         else
-        {
-            updatePrediction(
-                raceIndex,
-                raceTicks
-            );
-        }
+            updatePrediction(raceIndex, raceTicks);
 
-
-        raceIndex =
-            nextIndex;
-
+        raceIndex = nextIndex;
 
         if (raceIndex == 0)
             raceLapCount++;
 
-
-        raceTicks =
-            racePendingCnt;
-
-        raceYawSum =
-            racePendingYawSum;
-
+        raceTicks = racePendingCnt;
+        raceYawSum = racePendingYawSum;
 
         clearRaceCandidates();
-
-
         return;
     }
+
+
+    /* Skip short straight (index + 2) */
+
+    if (mapCnt >= 3
+        && nextType == STRAIGHT
+        && lapMap[nextIndex].len <= SHORT_STRAIGHT_SKIP_MAX_TICKS)
+    {
+        uint8_t skipIndex = nextIndex + 1;
+        if (skipIndex >= mapCnt)
+            skipIndex = 0;
+
+        uint8_t skipType = lapMap[skipIndex].type;
+
+        if (skipType != currentType && state == skipType)
+        {
+            if (raceMismatchCnt)
+            {
+                raceTicks += raceMismatchCnt;
+                raceYawSum += raceMismatchYawSum;
+
+                raceMismatchType = 0xFF;
+                raceMismatchCnt = 0;
+                raceMismatchYawSum = 0;
+            }
+
+            raceSkipCnt++;
+            raceSkipYawSum += yawAbs;
+
+            if (raceSkipCnt < MIN_SEG_SAMPLES)
+                return;
+
+            /* Transition confirmed over short straight */
+            if (skipPredictionOnce)
+                skipPredictionOnce = 0;
+            else
+                updatePrediction(raceIndex, raceTicks);
+
+            /* Zkontroluj průjezd startem/cílem i při skoku o 2 */
+            if (nextIndex == 0 || skipIndex == 0)
+                raceLapCount++;
+
+            raceIndex = skipIndex;
+            raceTicks = raceSkipCnt;
+            raceYawSum = raceSkipYawSum;
+
+            clearRaceCandidates();
+            return;
+        }
+    }
+
+    raceSkipCnt = 0;
+    raceSkipYawSum = 0;
 
 
     /* Unexpected state */

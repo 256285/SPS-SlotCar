@@ -10,58 +10,7 @@
 #include "include/logging.h"
 #include "include/track.h"
 #include "include/ADC.h"
-
-
-#define I2C_RX_BUFFER_SIZE       6
-
-#define TURN_ON_THRESHOLD        4000
-#define TURN_OFF_THRESHOLD       1200
-
-
-/* Speed */
-
-#define SPEED_LEARN              15
-#define SPEED_RACE_SHORT         40     // rychlost krátké rovinky
-#define SPEED_RACE_LONG          65     // rychlost dlouhé rovinky
-#define SPEED_RACE_TURN          15
-#define SPEED_LOST               18     // bezpečná rychlost při ztrátě
-
-
-/* Short straight */
-
-#define BRAKE_SHORT_PCT          4     // aktivní brzdění krátké rovinky
-#define BRAKE_SHORT_MIN_TICKS    2
-#define BRAKE_SHORT_MAX_TICKS    5
-
-#define COAST_SHORT_PCT          8      // dojezd krátké rovinky
-#define COAST_SHORT_MIN_TICKS    10
-#define COAST_SHORT_MAX_TICKS    15
-
-
-/* Long straight */
-
-#define BRAKE_LONG_PCT           26     // aktivní brzdění dlouhé rovinky
-#define BRAKE_LONG_MIN_TICKS     18
-#define BRAKE_LONG_MAX_TICKS     40
-
-#define COAST_LONG_PCT           10      // dojezd dlouhé rovinky
-#define COAST_LONG_MIN_TICKS     6
-#define COAST_LONG_MAX_TICKS     15
-
-
-#define TURN_ACCEL_PERCENT       90     // část zatáčky, od které se zrychluje
-
-#define LOST_LED_TICKS           25     // půlperioda blikání modré LED
-
-#define GYRO_CAL_SAMPLES         32
-#define GYRO_WARMUP_SAMPLES      20
-
-#define I2C_READ_DELAY           16000
-#define GYRO_SAMPLE_DELAY        160000
-
-#define LOG_DUMP_AFTER_MAP       0      // 1 = po mapování odešle log
-
-
+#include "include/params.h"
 
 /* Functions */
 
@@ -109,7 +58,7 @@ static TrackStatus lastTrackStatus =
 
 static uint8_t lostLedCounter = 0;
 static uint8_t lostLedState = 0;
-
+static uint16_t warmup = 0;
 
 /* Main */
 
@@ -281,46 +230,41 @@ int main(void)
 
             /* Track */
 
-            mapFinished =
-                Track_update(
-                    turnState,
-                    yaw,
-                    motorCurrent
-                );
-            static uint8_t lastIDX = 0xFF;
-            uint8_t idx;
-            idx = Track_currentIndex();
-            if(Track_isDone()&& idx != lastIDX)
+           
+            static uint8_t  lastIDX   = 0xFF;
+            static uint8_t  lastType  = 0;
+            static uint32_t lastPred  = 0;
+            static uint32_t lastTicks = 0;   // poslední známá hodnota ticků běžícího segmentu
+            static uint16_t lastLap   = 0;
+
+            mapFinished = Track_update(turnState, yaw, motorCurrent);
+
+            uint8_t idx = Track_currentIndex();
+
+            if (Track_isDone())
             {
-                lastIDX = idx;
-                UART_send_int(Track_raceLapCount());
-                UART_send_string(",");
-                UART_send_int(idx);
-                UART_send_string(",");
-                UART_send_int(Track_currentType());
-                UART_send_string(",");
-                UART_send_int(Track_predictedTicks());
-                UART_send_string(",");
+                if (idx != lastIDX)
+                {
+                    // segment se právě změnil -> pošli data PŘEDCHOZÍHO segmentu
+                    if (lastIDX != 0xFF)
+                    {
+                        UART_send_int(lastLap);   UART_send_string(",");
+                        UART_send_int(lastIDX);   UART_send_string(",");
+                        UART_send_int(lastType);  UART_send_string(",");
+                        UART_send_int(lastPred);  UART_send_string(",");
+                        UART_send_int(lastTicks); UART_send_string("||");
+                    }
+                    lastIDX  = idx;
+                    lastType = Track_currentType();
+                    lastPred = Track_predictedTicks();
+                    lastLap  = Track_raceLapCount();
+                }
+                // průběžně aktualizuj, dokud segment běží
+                lastTicks = Track_segmentTicks();
             }
 
 
 
-#if LOG_DUMP_AFTER_MAP
-
-            if (mapFinished)
-            {
-                Motor_setSpeed(0);
-
-                Log_send();
-
-                while (1);
-            }
-
-#else
-
-            (void)mapFinished;
-
-#endif
 
 
             updateTrackStatusLEDs();
@@ -835,31 +779,21 @@ static void updateOutputs(void)
 
     /* Turn */
 
+
     else
     {
-        /* Accelerate before exit */
+        uint8_t nextIdx = Track_currentIndex() + 1;
+        if (nextIdx >= Track_mapCount())
+            nextIdx = 0;
 
-        if (Track_turnProgressReached(
-                TURN_ACCEL_PERCENT)
-            && nextType == STRAIGHT)
+        /* Accelerate before exit - only if next straight is long enough */
+        if (Track_turnProgressReached(TURN_ACCEL_PERCENT)
+            && nextType == STRAIGHT
+            && Track_mapGet(nextIdx)->len > SHORT_STRAIGHT_SKIP_MAX_TICKS)
         {
-            straightClass =
-                Track_nextStraightClass();
-
-
-            if (straightClass
-                == STRAIGHT_LONG)
-            {
-                Motor_setSpeed(
-                    (SPEED_RACE_SHORT + SPEED_RACE_TURN)/2
-                );
-            }
-            else
-            {
-                Motor_setSpeed(
-                    (SPEED_RACE_SHORT + SPEED_RACE_TURN)/2
-                );
-            }
+            Motor_setSpeed(
+                (SPEED_RACE_SHORT + SPEED_RACE_TURN) / 2
+            );
         }
         else
         {

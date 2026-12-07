@@ -2,7 +2,7 @@
 #define PARAMS_H_
 
 
-
+#define SAMPLE_RATE_HZ 100
 
 //Hardware / I2C / gyro
 
@@ -17,24 +17,24 @@
 
 //Detekce zatáčky 
 
-#define TURN_ON_THRESHOLD        4000
-#define TURN_OFF_THRESHOLD       1200
+#define TURN_ON_THRESHOLD        4600
+#define TURN_OFF_THRESHOLD       1300
 
 
 //Rychlosti
 
 #define SPEED_LEARN              15
-#define SPEED_RACE_SHORT         40     // rychlost krátké rovinky
-#define SPEED_RACE_LONG          65     // rychlost dlouhé rovinky
+#define SPEED_RACE_SHORT         35     // rychlost krátké rovinky
+#define SPEED_RACE_LONG          68     // rychlost dlouhé rovinky
 #define SPEED_RACE_TURN          15
 #define SPEED_LOST               18     // bezpečná rychlost při ztrátě
 
 
 //krátká rovinka
 
-#define BRAKE_SHORT_PCT          4      // aktivní brzdění krátké rovinky
+#define BRAKE_SHORT_PCT          15      // aktivní brzdění krátké rovinky
 #define BRAKE_SHORT_MIN_TICKS    2
-#define BRAKE_SHORT_MAX_TICKS    5
+#define BRAKE_SHORT_MAX_TICKS    12
 
 #define COAST_SHORT_PCT          8      // dojezd krátké rovinky
 #define COAST_SHORT_MIN_TICKS    2
@@ -43,7 +43,7 @@
 
 //Dlouhá rovinka
 
-#define BRAKE_LONG_PCT           26     // aktivní brzdění dlouhé rovinky
+#define BRAKE_LONG_PCT           28     // aktivní brzdění dlouhé rovinky
 #define BRAKE_LONG_MIN_TICKS     22
 #define BRAKE_LONG_MAX_TICKS     60
 
@@ -65,14 +65,14 @@
 
 #define MAX_SEGMENTS             60
 #define SIG_MM                   2000   // délka podpisu trati
-#define MIN_SEG_SAMPLES          4      // potvrzení změny segmentu
+#define MIN_SEG_SAMPLES          6      // potvrzení změny segmentu
 #define LEN_TOL_PCT              29     // tolerance délky podpisu
 #define LEN_TOL_ABS_MM           300    // minimální tolerance podpisu
 #define REF_SPEED_MM_S           1000   // rychlost učicího kola
 #define WARMUP_SAMPLES           120    // rozjezd před mapováním
 #define STRAIGHT_PREDICT_PCT     68     // první odhad času závodní rovinky
-#define SHORT_STRAIGHT_SKIP_MAX_TICKS  10
-#define LONG_STRAIGHT_MIN_MM     750    // hranice dlouhé rovinky
+#define SHORT_STRAIGHT_SKIP_MAX_TICKS  16
+#define LONG_STRAIGHT_MIN_MM     850    // hranice dlouhé rovinky
 
 
 //Detekce ztráty

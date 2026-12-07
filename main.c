@@ -7,14 +7,14 @@
 #include "include/motor.h"
 #include "include/main.h"
 #include "include/L3GD20H.h"
-#include "include/logging.h"
 #include "include/track.h"
-#include "include/ADC.h"
 #include "include/params.h"
 
-/* Functions */
+
 
 void initClockTo16MHz(void);
+static uint8_t Sample_ready(void);
+static volatile uint8_t sampleReady = 0;
 void SensorReset(void);
 
 static void readGyroscope(void);
@@ -25,7 +25,7 @@ static void updateOutputs(void);
 static void updateTrackStatusLEDs(void);
 
 
-/* I2C */
+//I2C
 
 uint8_t RX_buffer[I2C_RX_BUFFER_SIZE] = {0};
 
@@ -33,7 +33,7 @@ volatile uint8_t RXByteCtr = 0;
 volatile uint8_t ReceiveIndex = 0;
 
 
-/* Gyroscope */
+//Gyroskop
 
 int16_t gyroX = 0;
 int16_t gyroY = 0;
@@ -43,10 +43,6 @@ int16_t yawOffset = 0;
 
 int32_t yaw = 0;
 
-
-/* Current */
-
-uint16_t motorCurrent = 0;
 
 
 /* Driving */
@@ -126,9 +122,9 @@ int main(void)
     UART_init();
 
 
-    /* ADC */
+ 
 
-    ADC_init();
+    
 
 
     /* Outputs */
@@ -160,28 +156,21 @@ int main(void)
     );
 
 
-    /* Tracking */
-
     Track_reset();
-
     warmup = 0;
 
-
-    Log_init();
-
+    Sampling_timer_init();
 
     Motor_setSpeed(
         SPEED_LEARN
     );
 
-
     /* Main loop */
-
     while (1)
     {
-        if (!Log_sampleReady())
+        if (!Sample_ready())
             continue;
-
+        
 
         /* Gyroscope */
 
@@ -195,9 +184,7 @@ int main(void)
 
         /* Current */
 
-        motorCurrent =
-            ADC_readCurrent();
-
+        
 
         /* Turn detection */
 
@@ -222,10 +209,7 @@ int main(void)
 
             /* Logging */
 
-            Log_add(
-                (int16_t)yaw,
-                motorCurrent
-            );
+          
 
 
             /* Track */
@@ -237,7 +221,7 @@ int main(void)
             static uint32_t lastTicks = 0;   // poslední známá hodnota ticků běžícího segmentu
             static uint16_t lastLap   = 0;
 
-            mapFinished = Track_update(turnState, yaw, motorCurrent);
+            mapFinished = Track_update(turnState, yaw);
 
             uint8_t idx = Track_currentIndex();
 
@@ -605,12 +589,9 @@ static void updateOutputs(void)
 
     /* Lost */
 
-    if (Track_status()
-        == TRACK_LOST)
+    if (Track_status() == TRACK_LOST)
     {
-        Motor_setSpeed(
-            SPEED_LOST
-        );
+        Motor_setSpeed(SPEED_LOST);
 
         return;
     }
@@ -931,20 +912,11 @@ void initClockTo16MHz(void)
 
 void Sampling_timer_init(void)
 {
-    TA0CCR0 =
-        (16000000UL
-        / 8
-        / SAMPLE_RATE_HZ)
-        - 1;
+    sampleReady = 0;
 
-    TA0CCTL0 =
-        CCIE;
-
-    TA0CTL =
-        TASSEL_2
-        | ID_3
-        | MC_1
-        | TACLR;
+    TA1CCR0  = (16000000UL / 8 / SAMPLE_RATE_HZ) - 1;
+    TA1CCTL0 = CCIE;
+    TA1CTL   = TASSEL__SMCLK | ID__8 | MC__UP | TACLR;
 }
 
 
@@ -969,4 +941,24 @@ void SensorReset(void)
     __delay_cycles(
         1600000
     );
+}
+
+\
+
+static uint8_t Sample_ready(void)
+{
+    if (sampleReady)
+    {
+        sampleReady = 0;
+        return 1;
+    }
+
+    return 0;
+}
+
+
+#pragma vector = TIMER1_A0_VECTOR
+__interrupt void TA1_ISR(void)
+{
+    sampleReady = 1;
 }

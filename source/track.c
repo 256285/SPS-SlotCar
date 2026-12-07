@@ -1,5 +1,5 @@
 #include "include/track.h"
-#include "include/logging.h"        // SAMPLE_RATE_HZ
+
 
 
 typedef struct
@@ -19,9 +19,6 @@ static uint8_t sigCount = 0;        // počet úseků podpisu
 static uint8_t pendingType = 0xFF;
 static uint8_t pendingCnt = 0;
 static uint32_t pendingYawSum = 0;
-
-static uint32_t pendingCurrentSum = 0;
-static uint16_t pendingCurrentMax = 0;
 
 static uint8_t lapDone = 0;
 static uint8_t overflow = 0;
@@ -164,9 +161,7 @@ uint32_t Track_lenMm(uint16_t samples)
 
 static void push(uint8_t type,
                  uint16_t len,
-                 uint32_t yawSum,
-                 uint32_t currentSum,
-                 uint16_t currentMax)
+                 uint32_t yawSum)
 {
     if (segCount < MAX_SEGMENTS)
     {
@@ -178,12 +173,6 @@ static void push(uint8_t type,
 
         seg[segCount].yawSum =
             yawSum;
-
-        seg[segCount].currentSum =
-            currentSum;
-
-        seg[segCount].currentMax =
-            currentMax;
 
         segCount++;
     }
@@ -302,18 +291,6 @@ static void buildMap(uint8_t m)
                     STRAIGHT_SHORT;
             }
         }
-
-
-        /* Current */
-
-        lapMap[i].currentAvg =
-            (uint16_t)(
-                seg[1 + i].currentSum
-                / seg[1 + i].len
-            );
-
-        lapMap[i].currentMax =
-            seg[1 + i].currentMax;
 
 
         pos += l;
@@ -435,25 +412,16 @@ static void updatePrediction(uint8_t index,
     predicted =
         lapMap[index].predictedLen;
 
-    /* Strop: závodní průjezd nemá být delší než v učícím kole */
-    //if (actualTicks > lapMap[index].len)
-       // actualTicks = lapMap[index].len;
-
     lapMap[index].predictedLen =
         (uint16_t)(
             (2UL * predicted
-            +2UL* actualTicks
+            + 2UL * actualTicks
             + 2UL)
             / 4UL
         );
-
-        //debug logovani
-        /*
-        UART_send_int(index);        UART_send_string(",");
-        UART_send_int(actualTicks);  UART_send_string(",");
-        UART_send_int(lapMap[index].predictedLen);
-        UART_send_string("\r\n");
-        */
+        uint16_t minAllowed = (uint16_t)(((uint32_t)lapMap[index].len * 65UL) / 100UL);
+        if (actualTicks < minAllowed)
+        actualTicks = minAllowed;
 }
 
 
@@ -472,6 +440,7 @@ static void clearRaceCandidates(void)
     raceMismatchCnt = 0;
     raceMismatchYawSum = 0;
 }
+
 
 static void startRelocalization(uint8_t state,
                                 uint16_t len,
@@ -1057,7 +1026,7 @@ static void updateRaceTracking(uint8_t state,
     }
 
 
-   /* Expected next segment */
+    /* Expected next segment */
 
     if (state == nextType)
     {
@@ -1088,7 +1057,13 @@ static void updateRaceTracking(uint8_t state,
             racePendingCnt = 1;
             racePendingYawSum = yawAbs;
         }
-
+        uint8_t reqSamples = MIN_SEG_SAMPLES;
+        if (currentType == STRAIGHT
+            && lapMap[raceIndex].straightClass == STRAIGHT_LONG
+            && raceTicks < ((uint32_t)lapMap[raceIndex].len * 65UL) / 100UL)
+        {
+            reqSamples = 14;   // vyžaduj 140 ms souvislého zatáčení místo 60 ms
+        }
         if (racePendingCnt < MIN_SEG_SAMPLES)
             return;
 
@@ -1123,7 +1098,7 @@ static void updateRaceTracking(uint8_t state,
 
         uint8_t skipType = lapMap[skipIndex].type;
 
-        if (skipType != currentType && state == skipType)
+        if (state == skipType)
         {
             if (raceMismatchCnt)
             {
@@ -1241,9 +1216,6 @@ void Track_reset(void)
     pendingCnt = 0;
     pendingYawSum = 0;
 
-    pendingCurrentSum = 0;
-    pendingCurrentMax = 0;
-
 
     raceIndex = 0;
     raceTicks = 0;
@@ -1279,8 +1251,7 @@ void Track_reset(void)
 
 
 uint8_t Track_update(uint8_t state,
-                     int32_t yaw,
-                     uint16_t current)
+                     int32_t yaw)
 {
     Segment *cur;
 
@@ -1308,9 +1279,7 @@ uint8_t Track_update(uint8_t state,
         push(
             state,
             1,
-            yawAbs,
-            current,
-            current
+            yawAbs
         );
 
         return 0;
@@ -1334,33 +1303,9 @@ uint8_t Track_update(uint8_t state,
             + pendingYawSum;
 
 
-        cur->currentSum +=
-            current
-            + pendingCurrentSum;
-
-
-        if (current
-            > cur->currentMax)
-        {
-            cur->currentMax =
-                current;
-        }
-
-
-        if (pendingCurrentMax
-            > cur->currentMax)
-        {
-            cur->currentMax =
-                pendingCurrentMax;
-        }
-
-
         pendingCnt = 0;
         pendingType = 0xFF;
         pendingYawSum = 0;
-
-        pendingCurrentSum = 0;
-        pendingCurrentMax = 0;
 
 
         return 0;
@@ -1375,17 +1320,6 @@ uint8_t Track_update(uint8_t state,
 
         pendingYawSum +=
             yawAbs;
-
-        pendingCurrentSum +=
-            current;
-
-
-        if (current
-            > pendingCurrentMax)
-        {
-            pendingCurrentMax =
-                current;
-        }
     }
     else
     {
@@ -1397,18 +1331,6 @@ uint8_t Track_update(uint8_t state,
             pendingYawSum;
 
 
-        cur->currentSum +=
-            pendingCurrentSum;
-
-
-        if (pendingCurrentMax
-            > cur->currentMax)
-        {
-            cur->currentMax =
-                pendingCurrentMax;
-        }
-
-
         pendingType =
             state;
 
@@ -1417,12 +1339,6 @@ uint8_t Track_update(uint8_t state,
 
         pendingYawSum =
             yawAbs;
-
-        pendingCurrentSum =
-            current;
-
-        pendingCurrentMax =
-            current;
     }
 
 
@@ -1438,18 +1354,13 @@ uint8_t Track_update(uint8_t state,
     push(
         pendingType,
         pendingCnt,
-        pendingYawSum,
-        pendingCurrentSum,
-        pendingCurrentMax
+        pendingYawSum
     );
 
 
     pendingType = 0xFF;
     pendingCnt = 0;
     pendingYawSum = 0;
-
-    pendingCurrentSum = 0;
-    pendingCurrentMax = 0;
 
 
     updateSignature();

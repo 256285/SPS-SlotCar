@@ -24,8 +24,7 @@ typedef struct
     uint16_t len;            // vzorky
     uint32_t yawSum;         // integrál |yaw|
 
-    uint32_t currentSum;     // součet proudu
-    uint16_t currentMax;     // maximální proud
+   
 } Segment;
 
 typedef struct
@@ -39,10 +38,7 @@ typedef struct
 
     uint32_t yawSum;         // referenční integrál zatáčky
     uint16_t predictedLen;   // predikovaná délka úseku ve vzorcích
-
-    uint16_t currentAvg;     // průměrný proud segmentu
-    uint16_t currentMax;     // maximální proud segmentu
-} MapSeg;
+    } MapSeg;
 
 
 
@@ -52,8 +48,7 @@ typedef struct
 void           Track_reset(void);
 
 uint8_t        Track_update(uint8_t state,
-                            int32_t yaw,
-                            uint16_t current);
+                            int32_t yaw);
 
 uint8_t        Track_isDone(void);
 uint8_t        Track_overflow(void);

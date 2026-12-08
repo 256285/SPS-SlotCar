@@ -1,6 +1,5 @@
 #include <msp430.h>
 #include <stdint.h>
-
 #include "include/UART.h"
 #include "include/I2C.h"
 #include "include/LED.h"
@@ -13,225 +12,132 @@
 
 
 void initClockTo16MHz(void);
-static uint8_t Sample_ready(void);
-static volatile uint8_t sampleReady = 0;
+
 void SensorReset(void);
 
-static void readGyroscope(void);
-static void calibrateYawOffset(void);
+//vzorkovani
+static uint8_t Sample_ready(void);
+static volatile uint8_t sampleReady = 0;
 
-static void updateTurnState(void);
-static void updateOutputs(void);
-static void updateTrackStatusLEDs(void);
+
+
+
 
 
 //I2C
-
 uint8_t RX_buffer[I2C_RX_BUFFER_SIZE] = {0};
-
 volatile uint8_t RXByteCtr = 0;
 volatile uint8_t ReceiveIndex = 0;
 
 
 //Gyroskop
-
+static void readGyroscope(void);
+static void calibrateYawOffset(void);
 int16_t gyroX = 0;
 int16_t gyroY = 0;
 int16_t gyroZ = 0;
 
 int16_t yawOffset = 0;
-
 int32_t yaw = 0;
 
 
 
-/* Driving */
+//rizeni
+static void updateTurnState(void);
+static void updateOutputs(void);
+static void updateTrackStatusLEDs(void);
 
 TurnState turnState = STRAIGHT;
-
-static TrackStatus lastTrackStatus =
-    TRACK_LOCALIZED;
-
+static TrackStatus lastTrackStatus  = TRACK_LOCALIZED;
 static uint8_t lostLedCounter = 0;
 static uint8_t lostLedState = 0;
 static uint16_t warmup = 0;
 
-/* Main */
 
+//main
 int main(void)
 {
-    WDTCTL =
-        WDTPW | WDTHOLD;
+    //---------INICIALIZACE---------
 
-
+    WDTCTL =  WDTPW | WDTHOLD;
     initClockTo16MHz();
-
     _BIS_SR(GIE);
-
-
     SensorReset();
 
 
-    /* I2C */
-
-    P3DIR |=
-        BIT0 | BIT3;
-
-    P3OUT |=
-        BIT0;
-
-    P3OUT &=
-        ~BIT3;
+    //I2C
+    P3DIR |= BIT0 | BIT3;
+    P3OUT |=  BIT0;
+    P3OUT &= ~BIT3;
+    __delay_cycles(1600000);
+    I2C_init(L3GD20H_I2C_ADDR);
 
 
-    __delay_cycles(
-        1600000
-    );
+    //Gyroskop
+    I2C_write_byte(CTRL1, BIT0 | BIT1 | BIT2 | BIT3);
+    I2C_write_byte(CTRL2,0);
+    I2C_write_byte(CTRL4, BIT7);
 
-
-    I2C_init(
-        L3GD20H_I2C_ADDR
-    );
-
-
-    /* Gyroscope */
-
-    I2C_write_byte(
-        CTRL1,
-        BIT0 | BIT1 | BIT2 | BIT3
-    );
-
-    I2C_write_byte(
-        CTRL2,
-        0
-    );
-
-    I2C_write_byte(
-        CTRL4,
-        BIT7
-    );
-
-
-    __delay_cycles(
-        3200000
-    );
-
-
-    /* Communication */
+    __delay_cycles(3200000);
 
     UART_init();
-
-
- 
-
-    
-
-
-    /* Outputs */
-
     LED_init();
-
     RGB_LED_init();
-
-
     Motor_init();
-
     H_MODE1_OFF();
-
     Motor_setSpeed(0);
-
-
-    /* Gyroscope calibration */
-
+ 
     calibrateYawOffset();
+    Sampling_timer_init();
+    __delay_cycles(32000000);
 
 
-    /* Initialization finished */
-
-    RGB_RED_OFF();
-
-
-    __delay_cycles(
-        32000000
-    );
-
-
+    //zahajeni jizdy
     Track_reset();
     warmup = 0;
+    Motor_setSpeed(SPEED_LEARN);
 
-    Sampling_timer_init();
-
-    Motor_setSpeed(
-        SPEED_LEARN
-    );
-
-    /* Main loop */
+    //-----------program loop-----------
     while (1)
-    {
+    {   
+        //vzorkovani
         if (!Sample_ready())
             continue;
         
-
-        /* Gyroscope */
-
-        readGyroscope();
-
-
-        yaw =
-            (int32_t)gyroZ
-            - yawOffset;
-
-
-        /* Current */
-
         
-
-        /* Turn detection */
-
+        //cteni gyroskopu a rozpoznavani zatacek
+        readGyroscope();
+        yaw = (int32_t)gyroZ - yawOffset;
         updateTurnState();
-
-
-        /* Warmup */
-
-        if (warmup < WARMUP_SAMPLES)
+        updateOutputs();
+        
+        if (warmup < WARMUP_SAMPLES) //warmup pro zrychleni na konst. rychlost - sviti CERVENA
         {
             warmup++;
-
             RGB_RED_ON();
         }
         else
         {
-            uint8_t mapFinished;
-
-
             RGB_RED_OFF();
-
-
-            /* Logging */
-
-          
-
-
-            /* Track */
-
-           
+            Track_update(turnState, yaw);
+            updateTrackStatusLEDs();
+            //vars pro UART komunikaci
             static uint8_t  lastIDX   = 0xFF;
             static uint8_t  lastType  = 0;
             static uint32_t lastPred  = 0;
-            static uint32_t lastTicks = 0;   // poslední známá hodnota ticků běžícího segmentu
+            static uint32_t lastTicks = 0;   
             static uint16_t lastLap   = 0;
 
-            mapFinished = Track_update(turnState, yaw);
+            
 
             uint8_t idx = Track_currentIndex();
 
-            if (Track_isDone())
+            if (Track_isDone()) //dokonceno mapovani
             {
                 if (idx != lastIDX)
-                {
-                    // segment se právě změnil -> pošli data PŘEDCHOZÍHO segmentu
+                {   
                     if (lastIDX != 0xFF)
-                    {
+                    {   //poslani info o predchozim sehmentu pri prejeti na novy
                         UART_send_int(lastLap);   UART_send_string(",");
                         UART_send_int(lastIDX);   UART_send_string(",");
                         UART_send_int(lastType);  UART_send_string(",");
@@ -243,155 +149,98 @@ int main(void)
                     lastPred = Track_predictedTicks();
                     lastLap  = Track_raceLapCount();
                 }
-                // průběžně aktualizuj, dokud segment běží
-                lastTicks = Track_segmentTicks();
+                //aktualizuje se dokud segment běží
+                lastTicks = Track_segmentTicks();       //presnejsi by to bylo rovnou v track.c, ale pro debug dostacujici
             }
-
-
-
-
-
-            updateTrackStatusLEDs();
 
 
             if (Track_overflow())
                 RGB_RED_ON();
         }
-
-
-        updateOutputs();
     }
-    
 }
 
 
-/* Gyroscope read */
 
+/*cteni dat z gyro senzoru*/
 static void readGyroscope(void)
 {
     ReceiveIndex = 0;
 
 
-    I2C_read_byte(
-        OUT_X_L,
-        6
-    );
-
-
-    __delay_cycles(
-        I2C_READ_DELAY
-    );
-
-
+    I2C_read_byte(OUT_X_L, 6);  //precte X_L, X_H, Y_L, Y_H a Z_L, Z_H a ulozi je do RX_buffer
+    __delay_cycles(I2C_READ_DELAY); //nejspis zbytecne (uz mam strach mazat)
     while (RXByteCtr != 0);
 
-
-    gyroX =
-        (int16_t)(
-            ((uint16_t)RX_buffer[1] << 8)
-            | RX_buffer[0]
-        );
+    //vycten z RX_buffer a slozeni low a high do jedne 
+    gyroX = (int16_t)(((uint16_t)RX_buffer[1] << 8) | RX_buffer[0] );
 
 
-    gyroY =
-        (int16_t)(
-            ((uint16_t)RX_buffer[3] << 8)
-            | RX_buffer[2]
-        );
+    gyroY = (int16_t)(((uint16_t)RX_buffer[3] << 8) | RX_buffer[2]);
 
 
-    gyroZ =
-        (int16_t)(
-            ((uint16_t)RX_buffer[5] << 8)
-            | RX_buffer[4]
-        );
+    gyroZ = (int16_t)(((uint16_t)RX_buffer[5] << 8)| RX_buffer[4]);
 }
 
 
-/* Gyroscope calibration */
 
+/*kalibrace offsetu senzoru pri v = 0*/
 static void calibrateYawOffset(void)
 {
     uint8_t i;
-
     int32_t offsetSum = 0;
 
 
-    /* Warmup */
-
-    for (i = 0;
-         i < GYRO_WARMUP_SAMPLES;
-         i++)
+    
+    //warmup
+    for (i = 0; i < GYRO_WARMUP_SAMPLES; i++)
     {
         readGyroscope();
-
-        __delay_cycles(
-            GYRO_SAMPLE_DELAY
-        );
+        __delay_cycles(GYRO_SAMPLE_DELAY);
     }
 
 
-    /* Offset */
-
-    for (i = 0;
-         i < GYRO_CAL_SAMPLES;
-         i++)
+    
+    //offset
+    for (i = 0;i < GYRO_CAL_SAMPLES; i++)
     {
         readGyroscope();
-
-        offsetSum +=
-            gyroZ;
-
-
-        __delay_cycles(
-            GYRO_SAMPLE_DELAY
-        );
+        offsetSum += gyroZ;
+        __delay_cycles(GYRO_SAMPLE_DELAY);
     }
 
 
-    yawOffset =
-        (int16_t)(
-            offsetSum
-            / GYRO_CAL_SAMPLES
-        );
+    yawOffset =(int16_t)(offsetSum/ GYRO_CAL_SAMPLES);
 }
 
-
+/*Orizne v do rozsahu <lo, hi> (saturace, bez preteceni)*/
 static uint16_t clampU16(uint32_t v,
                          uint16_t lo,
                          uint16_t hi)
 {
-    if (v < lo)
-        return lo;
+    if (v < lo) return lo;
 
-    if (v > hi)
-        return hi;
+    if (v > hi) return hi;
 
     return (uint16_t)v;
 }
 
 
-/* Turn detection */
 
+/*detekce useku: straight/left/right*/
 static void updateTurnState(void)
 {
     switch (turnState)
     {
     case STRAIGHT:
 
-        if (yaw > TURN_ON_THRESHOLD)
-        {
-            // Left
-
-            turnState =
-                LEFT_TURN;
+        if (yaw > TURN_ON_THRESHOLD) // Left
+        {  
+            turnState = LEFT_TURN;
         }
-        else if (yaw < -TURN_ON_THRESHOLD)
+        else if (yaw < -TURN_ON_THRESHOLD) // Right
         {
-            // Right
-
-            turnState =
-                RIGHT_TURN;
+            turnState = RIGHT_TURN;
         }
 
         break;
@@ -399,59 +248,46 @@ static void updateTurnState(void)
 
     case LEFT_TURN:
 
-        if (yaw < -TURN_ON_THRESHOLD)
+        if (yaw < -TURN_ON_THRESHOLD) // Right
         {
-            // Right
-
-            turnState =
-                RIGHT_TURN;
+            turnState = RIGHT_TURN;
         }
-        else if (yaw < TURN_OFF_THRESHOLD)
+        else if (yaw < TURN_OFF_THRESHOLD)  // Straight
         {
-            // Straight
-
-            turnState =
-                STRAIGHT;
+            turnState = STRAIGHT;
         }
-
         break;
 
 
     case RIGHT_TURN:
 
-        if (yaw > TURN_ON_THRESHOLD)
+        if (yaw > TURN_ON_THRESHOLD) // Left
         {
-            // Left
-
-            turnState =
-                LEFT_TURN;
+            turnState = LEFT_TURN;
         }
-        else if (yaw > -TURN_OFF_THRESHOLD)
+        else if (yaw > -TURN_OFF_THRESHOLD) // Straight
         {
-            // Straight
-
-            turnState =
-                STRAIGHT;
+            turnState = STRAIGHT;
         }
-
         break;
     }
 }
 
 
-/* Track status LEDs */
 
+/*update RGB dle stavu programu;
+*modra - nacitani vzoru; zelena - race; cervena - chyba/warmup; blikajici modra - lost
+*/
 static void updateTrackStatusLEDs(void)
 {
     TrackStatus status;
 
-
-    if (!Track_isDone())
+    if (!Track_isDone()) //mapovani
     {
         RGB_GREEN_OFF();
 
 
-        if (Track_sigReady())
+        if (Track_sigReady()) //sviti modra, pokud se nacita vzor
             RGB_BLUE_OFF();
         else
             RGB_BLUE_ON();
@@ -460,47 +296,38 @@ static void updateTrackStatusLEDs(void)
         lostLedCounter = 0;
         lostLedState = 0;
 
-        lastTrackStatus =
-            TRACK_LOCALIZED;
+        lastTrackStatus = TRACK_LOCALIZED;
 
 
         return;
     }
 
 
-    status =
-        Track_status();
+    status = Track_status();
 
 
-    /* Lost */
-
+    
+    //LOST
     if (status == TRACK_LOST)
     {
         RGB_GREEN_OFF();
 
 
-        if (lastTrackStatus
-            != TRACK_LOST)
+        if (lastTrackStatus != TRACK_LOST)
         {
             lostLedCounter = 0;
             lostLedState = 1;
         }
+        //blikani modre LED - nacitani counter do hodnoty LOST_LED_TICKS a prepnuti ON/OFF
         else
         {
             lostLedCounter++;
-
-
-            if (lostLedCounter
-                >= LOST_LED_TICKS)
+            if (lostLedCounter >= LOST_LED_TICKS)  
             {
                 lostLedCounter = 0;
-
-                lostLedState ^=
-                    1;
+                lostLedState ^= 1;
             }
         }
-
-
         if (lostLedState)
             RGB_BLUE_ON();
         else
@@ -508,12 +335,11 @@ static void updateTrackStatusLEDs(void)
     }
 
 
-    /* Localized */
-
+    
+    //normal (race) stav - sviti Green
     else
     {
         RGB_GREEN_ON();
-
         RGB_BLUE_OFF();
 
 
@@ -522,92 +348,71 @@ static void updateTrackStatusLEDs(void)
     }
 
 
-    lastTrackStatus =
-        status;
+    lastTrackStatus = status;
 }
 
 
-/* Outputs */
 
+/*update outputu - LEDs a motor*/
 static void updateOutputs(void)
 {
     uint8_t currentType;
     uint8_t nextType;
-
     uint16_t predictedTicks;
     uint16_t segmentTicks;
 
-    StraightClass straightClass;
+    StraightClass straightClass; //none/long/short straight
 
 
-    /* LEDs */
-
+    
+    //------LEDs------
     switch (turnState)
     {
     case LEFT_TURN:
-
-        // Left
-
         LED_FL_ON();
         LED_FR_OFF();
-
         break;
 
 
     case RIGHT_TURN:
-
-        // Right
-
         LED_FR_ON();
         LED_FL_OFF();
-
         break;
 
 
     case STRAIGHT:
-
-        // Straight
-
         LED_FL_OFF();
         LED_FR_OFF();
-
         break;
     }
 
 
-    /* Learning */
+    //------Rychlost------
 
+    //mapovani
     if (!Track_isDone())
     {
-        Motor_setSpeed(
-            SPEED_LEARN
-        );
-
+        Motor_setSpeed(SPEED_LEARN); //konst mapovaci rychlost
         return;
     }
 
 
-    /* Lost */
-
+    //Lost
     if (Track_status() == TRACK_LOST)
     {
-        Motor_setSpeed(SPEED_LOST);
-
+        Motor_setSpeed(SPEED_LOST);   //konst lost rychlost
         return;
     }
 
 
-    /* Race */
-
-    currentType =
-        Track_currentType();
-
-    nextType =
-        Track_nextType();
+    
+    //Race
+    currentType = Track_currentType();
+    nextType = Track_nextType();
 
 
-    /* Straight */
-
+    
+    //Straight
     if (currentType == STRAIGHT)
     {
         uint8_t straightSpeed;
@@ -623,171 +428,102 @@ static void updateOutputs(void)
         uint16_t brakeLead;
         uint16_t coastLead;
 
-
-        predictedTicks =
-            Track_predictedTicks();
-
-        segmentTicks =
-            Track_segmentTicks();
-
-        straightClass =
-            Track_currentStraightClass();
+        //nacteni hodnot o segmentu
+        predictedTicks = Track_predictedTicks();
+        segmentTicks = Track_segmentTicks();
+        straightClass = Track_currentStraightClass();
 
 
-        /* Long straight */
-
+        //prirazeni hodnot z definic
+        //long straight
         if (straightClass == STRAIGHT_LONG)
         {
-            straightSpeed =
-                SPEED_RACE_LONG;
+            straightSpeed = SPEED_RACE_LONG;
 
-            brakePct =
-                BRAKE_LONG_PCT;
+            brakePct = BRAKE_LONG_PCT;
+            brakeMin = BRAKE_LONG_MIN_TICKS;
+            brakeMax = BRAKE_LONG_MAX_TICKS;
 
-            brakeMin =
-                BRAKE_LONG_MIN_TICKS;
-
-            brakeMax =
-                BRAKE_LONG_MAX_TICKS;
-
-            coastPct =
-                COAST_LONG_PCT;
-
-            coastMin =
-                COAST_LONG_MIN_TICKS;
-
-            coastMax =
-                COAST_LONG_MAX_TICKS;
+            coastPct = COAST_LONG_PCT;
+            coastMin = COAST_LONG_MIN_TICKS;
+            coastMax = COAST_LONG_MAX_TICKS;
         }
 
 
-        /* Short straight */
-
+        
+        //short straight
         else
         {
-            straightSpeed =
-                SPEED_RACE_SHORT;
+            straightSpeed = SPEED_RACE_SHORT;
 
-            brakePct =
-                BRAKE_SHORT_PCT;
+            brakePct = BRAKE_SHORT_PCT;
+            brakeMin = BRAKE_SHORT_MIN_TICKS;
+            brakeMax = BRAKE_SHORT_MAX_TICKS;
 
-            brakeMin =
-                BRAKE_SHORT_MIN_TICKS;
-
-            brakeMax =
-                BRAKE_SHORT_MAX_TICKS;
-
-            coastPct =
-                COAST_SHORT_PCT;
-
-            coastMin =
-                COAST_SHORT_MIN_TICKS;
-
-            coastMax =
-                COAST_SHORT_MAX_TICKS;
+            coastPct = COAST_SHORT_PCT;
+            coastMin = COAST_SHORT_MIN_TICKS;
+            coastMax = COAST_SHORT_MAX_TICKS;
         }
 
 
-        brakeLead =
-            clampU16(
-                ((uint32_t)predictedTicks
-                * brakePct)
-                / 100,
-                brakeMin,
-                brakeMax
-            );
+        brakeLead = clampU16(((uint32_t)predictedTicks* brakePct)/ 100, brakeMin,brakeMax); //vypocet delky brzdeni
+
+        coastLead = clampU16(((uint32_t)predictedTicks* coastPct) / 100, coastMin, coastMax); //vypocet delky coast (konec rovinky bezpecna rychlost)
 
 
-        coastLead =
-            clampU16(
-                ((uint32_t)predictedTicks
-                * coastPct)
-                / 100,
-                coastMin,
-                coastMax
-            );
-
-
-        if (nextType != STRAIGHT
-            && predictedTicks > 0)
+        if (nextType != STRAIGHT && predictedTicks > 0)
         {
-            uint16_t totalBrakeZone =
-                coastLead
-                + brakeLead;
-
-
-            if (predictedTicks
-                <= totalBrakeZone)
+        
+            if (predictedTicks <= coastLead + brakeLead)       //pojistka
             {
-                // Short straight
-
                 Motor_brake();
             }
-            else if (segmentTicks
-                     + coastLead
-                     >= predictedTicks)
+            else if (segmentTicks + coastLead >= predictedTicks)    //coast
             {
-                // Coast
-
-                Motor_setSpeed(
-                    SPEED_RACE_TURN
-                );
+                Motor_setSpeed(SPEED_RACE_TURN);    
             }
-            else if (segmentTicks
-                     + coastLead
-                     + brakeLead
-                     >= predictedTicks)
+            else if (segmentTicks + coastLead + brakeLead >= predictedTicks)  //brake
             {
-                // Brake
-
                 Motor_brake();
             }
             else
             {
-                Motor_setSpeed(
-                    straightSpeed
-                );
+                Motor_setSpeed(straightSpeed);      //race rychlost
             }
         }
         else
         {
-            Motor_setSpeed(
-                straightSpeed
-            );
+            Motor_setSpeed(straightSpeed);
         }
     }
 
 
-    /* Turn */
+    
 
-
+    //turns
     else
     {
-        uint8_t nextIdx = Track_currentIndex() + 1;
-        if (nextIdx >= Track_mapCount())
+        uint8_t nextIdx = Track_currentIndex() + 1;     //index dalsiho segmentu
+        if (nextIdx >= Track_mapCount())    
             nextIdx = 0;
 
-        /* Accelerate before exit - only if next straight is long enough */
-        if (Track_turnProgressReached(TURN_ACCEL_PERCENT)
-            && nextType == STRAIGHT
-            && Track_mapGet(nextIdx)->len > SHORT_STRAIGHT_SKIP_MAX_TICKS)
+        
+        //po dojeti do def. procenta zatacky se zrychli pred rovinkou, ktera neni moc kratka
+        if (Track_turnProgressReached(TURN_ACCEL_PERCENT) && nextType == STRAIGHT  && Track_mapGet(nextIdx)->len > SHORT_STRAIGHT_SKIP_MAX_TICKS)
         {
             Motor_setSpeed(
-                (SPEED_RACE_SHORT + SPEED_RACE_TURN) / 2
+                (SPEED_RACE_SHORT + SPEED_RACE_TURN) / 2  //ne plne zrychleni
             );
         }
         else
         {
-            Motor_setSpeed(
-                SPEED_RACE_TURN
-            );
+            Motor_setSpeed(SPEED_RACE_TURN);
         }
     }
 }
 
 
 /* I2C interrupt */
-
 #pragma vector = USCI_B0_VECTOR
 __interrupt void USCI_B0_ISR(void)
 {
@@ -857,7 +593,6 @@ __interrupt void USCI_B0_ISR(void)
 
 
 /* Clock */
-
 void initClockTo16MHz(void)
 {
     UCSCTL3 |=
@@ -909,38 +644,38 @@ void initClockTo16MHz(void)
     );
 }
 
-
+/*inicializace casovace vzorkovani*/
 void Sampling_timer_init(void)
 {
     sampleReady = 0;
 
-    TA1CCR0  = (16000000UL / 8 / SAMPLE_RATE_HZ) - 1;
+    // perioda casovace: 16 MHz / 8 = 2 MHz takt casovace
+    // 2 000 000 / SAMPLE_RATE_HZ = pocet taktu na jeden vzorek
+    TA1CCR0  = (16000000UL / 8 / SAMPLE_RATE_HZ) - 1;       //-1 ... index od nuly
+
+    // povoli preruseni CCR0
     TA1CCTL0 = CCIE;
+
+    // TASSEL__SMCLK: zdroj taktu je SMCLK
+    // ID__8:         delicka /8
+    // MC__UP:        pocita od 0 do TA1CCR0, pak znovu od 0
+    // TACLR:         vynuluje citac a delicku, casovac startuje cisty
     TA1CTL   = TASSEL__SMCLK | ID__8 | MC__UP | TACLR;
 }
 
 
-/* Sensor reset */
 
+//reset senzoru
 void SensorReset(void)
 {
     SENSOR_POWER_OFF();
+    __delay_cycles(1600000);
 
 
-    __delay_cycles(
-        1600000
-    );
-
-
-    SENSOR_POWER_DIRPORT |=
-        SENSOR_POWER_PIN;
+    SENSOR_POWER_DIRPORT |= SENSOR_POWER_PIN;
 
     SENSOR_POWER_ON();
-
-
-    __delay_cycles(
-        1600000
-    );
+    __delay_cycles(1600000);
 }
 
 \
@@ -952,11 +687,10 @@ static uint8_t Sample_ready(void)
         sampleReady = 0;
         return 1;
     }
-
     return 0;
 }
 
-
+//preruseni vzorkovani
 #pragma vector = TIMER1_A0_VECTOR
 __interrupt void TA1_ISR(void)
 {

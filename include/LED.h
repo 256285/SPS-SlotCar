@@ -60,7 +60,7 @@
 #define RGB_BLUE_OFF() (RGB_BLUE_PORT &= ~RGB_BLUE_PIN)
 
 
-// functions prototypes
+// functions
 void LED_init(void);
 void RGB_LED_init(void);
 

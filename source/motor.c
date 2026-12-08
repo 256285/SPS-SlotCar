@@ -9,10 +9,7 @@
 #include "include/motor.h"
 #include "include/LED.h"
 
-/*
- * Motor_init - nastaví piny H můstku a spustí PWM na ENABLE (P8.4 = TA0.4)
- * Po inicializaci motor stojí (střída 0 %), nastaven smer forward.
- */
+/*inicializace - nastavi pinny a PWM pro motor*/
 void Motor_init(void)
 {
     P10DIR |= 0x06;                  // MODE1 (P10.2) a PHASE (P10.1) jako výstupy
@@ -27,24 +24,25 @@ void Motor_init(void)
     H_PHASE_FW();                    //nastavi smer na forward
 }
 
-/*
- * Motor_setSpeed - nastaví střídu PWM na ENABLE
- * percent - 0 = stop, 1 - 100 = rozsah původního PWM 60 - 100 %
- */
+/*Rozsviti zadni LED a prudce brzdi*/
 void Motor_brake(void)
 {
-    LED_RL_ON();
+    LED_RL_ON();        
     LED_RR_ON();
     TA0CCR4 = 0;        // bez pohonu
     H_MODE1_ON();       // aktivní brzda DRV8801
 }
 
+/*
+ * Motor_setSpeed - nastaví střídu PWM na ENABLE;
+ * percent - 0 = stop, 1 - 100 = normalizovny rozsah PWM %
+ */
 void Motor_setSpeed(uint8_t percent)
 {
     uint16_t scaled;
     LED_RL_OFF();
     LED_RR_OFF();
-    H_MODE1_OFF();      // vždy pustit brzdu
+    H_MODE1_OFF();      // vzpnuti brzdy
 
     if (percent > 100)
         percent = 100;

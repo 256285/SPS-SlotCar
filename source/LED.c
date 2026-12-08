@@ -9,8 +9,8 @@
 
 void LED_init(void)
 {
-    P5DIR |= 0x30;  // P5.4 and P5.5 as output
-    P4DIR |= 0xC0;  // P4.6 and P4.7 as output
+    P5DIR |= 0x30;  // P5.4 a P5.5 jako  output
+    P4DIR |= 0xC0;  // P4.6 a P4.7 jako output
 
     //vypnuti LED
     LED_FL_OFF();
@@ -22,12 +22,12 @@ void LED_init(void)
 
 void RGB_LED_init(void)
 {
-    P8DIR |= BIT0;  // RED led as output
-    P7DIR |= BIT3;  // GREEN led as output
-    P7DIR |= BIT2;  // BLUE led as output
+    P8DIR |= BIT0;  // RED led jako output
+    P7DIR |= BIT3;  // GREEN led jako output
+    P7DIR |= BIT2;  // BLUE led jako output
 
-    //default cervena on
+    //vypnuti RGB LED
     RGB_BLUE_OFF();
     RGB_GREEN_OFF();
-    RGB_RED_ON();
+    RGB_RED_OFF();
 }

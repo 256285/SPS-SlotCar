@@ -5,12 +5,14 @@
 #include "include/params.h"
 typedef enum { LEFT_TURN, STRAIGHT, RIGHT_TURN } TurnState;
 
+/*status localized/lost*/
 typedef enum
 {
     TRACK_LOCALIZED,    // Poloha odpovídá mapě
-    TRACK_LOST          // Stav ztraceného autíčka
-} TrackStatus;
+    TRACK_LOST          // Stav lost
+} TrackStatus;        
 
+/*typ rovinky - none/short/long*/
 typedef enum
 {
     STRAIGHT_NONE,
@@ -18,19 +20,24 @@ typedef enum
     STRAIGHT_LONG
 } StraightClass;
 
+/*info o segmentu - type = typ, len = delka (pocet vzorku), yawSum = integral yaw*/
 typedef struct
 {
     uint8_t  type;
-    uint16_t len;            // vzorky
-    uint32_t yawSum;         // integrál |yaw|
+    uint16_t len;            
+    uint32_t yawSum;         
 
    
 } Segment;
 
+
+/*
+*info o segmentu mapy;
+*/
 typedef struct
 {
     uint8_t  type;
-    uint8_t  straightClass;  // krátká / dlouhá rovinka
+    uint8_t  straightClass;  
 
     uint16_t len;            // vzorky
     uint16_t startMm;        // poloha začátku od počátku mapy
@@ -43,13 +50,20 @@ typedef struct
 
 
 
-/* Mapping */
+/*info o projetem segmentu pri LOST stavu*/
+typedef struct
+{
+    uint8_t  type;
+    uint16_t len;
+    uint32_t yawSum;
+    uint16_t offset;
+} RelocSeg;
 
+//funkce
+//mapovani
 void           Track_reset(void);
 
-uint8_t        Track_update(uint8_t state,
-                            int32_t yaw);
-
+uint8_t        Track_update(uint8_t state, int32_t yaw);
 uint8_t        Track_isDone(void);
 uint8_t        Track_overflow(void);
 uint32_t       Track_lenMm(uint16_t samples);
@@ -59,8 +73,8 @@ uint32_t       Track_lapLenMm(void);
 uint8_t        Track_sigReady(void);
 
 
-/* Localization */
 
+//lokalizace
 TrackStatus    Track_status(void);
 
 uint8_t        Track_currentType(void);

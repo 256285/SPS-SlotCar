@@ -8,6 +8,7 @@
 
 #include "include/UART.h"
 
+/*inicializace UART komunikace*/
 void UART_init(void)
 {
     UCA1CTL1 = UCSWRST; //UCA1 softwarovy reset -> ON
@@ -32,23 +33,25 @@ void UART_init(void)
    // UCA1IE |= UCRXIE;      // vypnuto: v projektu není ISR pro USCI_A1, přijatý bajt by shodil program
 }
 
+/*posle byte b pres UART*/
 void UART_send_byte(uint8_t b)
 {
     while(!(UCA1IFG & UCTXIFG));    // počkat na volný vysílací buffer
     UCA1TXBUF = b;
 }
 
+/*posle string *s pres UART*/
 void UART_send_string(const char *s)
 {
     while(*s) UART_send_byte((uint8_t)*s++);
 }
-
+/*posle int v pres UART*/
 void UART_send_int(int32_t v)
 {
     char tmp[11];
     uint8_t i = 0;
 
-    if(v < 0)
+    if(v < 0)       //minus
     {
         UART_send_byte('-');
         v = -v;

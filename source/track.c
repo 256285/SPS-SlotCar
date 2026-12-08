@@ -1,33 +1,23 @@
 #include "include/track.h"
 
-
-
-typedef struct
-{
-    uint8_t  type;
-    uint16_t len;
-    uint32_t yawSum;
-    uint16_t offset;
-} RelocSeg;
-
-
-static Segment seg[MAX_SEGMENTS];   // sem se ukládá jízda
-static MapSeg  lapMap[MAX_SEGMENTS];// hotová mapa kola
-static uint8_t segCount = 0;        // poslední prvek je otevřený úsek
+//mapovani
+static Segment seg[MAX_SEGMENTS];   // raw data mapovaci jizdy
+static MapSeg  lapMap[MAX_SEGMENTS];// hotová mapa
+static uint8_t segCount = 0;        // poslední prvek neni dokoncen
 static uint8_t sigCount = 0;        // počet úseků podpisu
 
 static uint8_t pendingType = 0xFF;
 static uint8_t pendingCnt = 0;
 static uint32_t pendingYawSum = 0;
 
-static uint8_t lapDone = 0;
+static uint8_t lapDone = 0;         //mapovaci kolo done = 1
 static uint8_t overflow = 0;
 
 static uint8_t mapCnt = 0;
-static uint32_t lapMm = 0;
+static uint32_t lapMm = 0;          //puvodne jsme chteli merit a pocitat vzdalenost z rychlosti z dat z motoru
 
 
-/* Localization */
+//lokalizace
 
 static TrackStatus trackStatus = TRACK_LOCALIZED;
 
@@ -50,7 +40,7 @@ static uint8_t raceLapCount = 0;
 static uint8_t skipPredictionOnce = 0;
 
 
-/* Relocalization */
+//relokalizace
 
 static RelocSeg relocHistory[RELOC_HISTORY_LEN];
 
@@ -70,18 +60,17 @@ static uint8_t relocPendingCnt = 0;
 static uint32_t relocPendingYawSum = 0;
 
 
-/* Helpers */
-
+//pomocne funkce
+/*vraci absolutni hodnotu z yaw*/
 static uint32_t absYaw(int32_t yaw)
 {
-    return (yaw < 0)
-            ? (uint32_t)(-yaw)
-            : (uint32_t)yaw;
+    return (yaw < 0) ? (uint32_t)(-yaw) : (uint32_t)yaw;
 }
 
-
-static uint8_t mapOffset(uint8_t start,
-                         uint16_t offset)
+/* Vrati index seg. mapy, o offset (pocet seg.) za start;
+ * po poslednim seg. nasleduje prvni;
+ * pri prazdne mape vraci 0. */
+static uint8_t mapOffset(uint8_t start, uint16_t offset)
 {
     uint16_t index;
 
@@ -90,89 +79,66 @@ static uint8_t mapOffset(uint8_t start,
 
     offset %= mapCnt;
 
-    index =
-        start + offset;
+    index = start + offset;
 
     if (index >= mapCnt)
-        index -= mapCnt;
+    index -= mapCnt;
 
     return (uint8_t)index;
 }
 
-
-static uint8_t percentExceeded32(uint32_t value,
-                                 uint32_t reference,
-                                 uint16_t percent)
+/*zjistuje jestli value prekrocilo percent % z  reference*/
+static uint8_t percentExceeded32(uint32_t value, uint32_t reference, uint16_t percent)
 {
     uint32_t limit;
 
     if (reference == 0)
         return 0;
 
-    limit =
-        (reference / 100UL)
-        * percent;
-
-    limit +=
-        ((reference % 100UL)
-        * percent)
-        / 100UL;
+    limit = (reference / 100UL) * percent;                  //stovky
+    limit += ((reference % 100UL) * percent)/ 100UL;        //zbytek - rozdeleno kvuli preteceni
 
     return value > limit;
 }
 
-
-static uint16_t metricScore(uint32_t value,
-                            uint32_t reference,
-                            uint16_t tolerancePct)
+/* Odchylka value s reference v procentech.
+ * Vraci 0 az tolerancePct (0 = presna shoda, vyssi = horsi).
+ * Vraci 0xFFFF, kdyz je odchylka vetsi nez tolerancePct.
+ */
+static uint16_t metricScore(uint32_t value, uint32_t reference, uint16_t tolerancePct)
 {
     uint32_t diff;
-    uint32_t errorPct;
+    uint32_t score;
 
-    if (reference == 0
-        || tolerancePct == 0)
+    if (reference == 0 || tolerancePct == 0)
     {
         return 0xFFFF;
     }
 
-    diff =
-        (value > reference)
-        ? (value - reference)
-        : (reference - value);
+    diff = (value > reference) ? (value - reference) : (reference - value);
 
-    errorPct =
-        (diff * 100UL)
-        / reference;
+    score = (diff * 100UL) / reference;
 
-    if (errorPct > tolerancePct)
+    if (score > tolerancePct)
         return 0xFFFF;
 
-    return (uint16_t)errorPct;
+    return (uint16_t)score;
 }
 
-
+/*prepocet mapy na mm*/
 uint32_t Track_lenMm(uint16_t samples)
 {
-    return ((uint32_t)samples
-            * REF_SPEED_MM_S)
-            / SAMPLE_RATE_HZ;
+    return ((uint32_t)samples * REF_SPEED_MM_S)/ SAMPLE_RATE_HZ;
 }
 
-
-static void push(uint8_t type,
-                 uint16_t len,
-                 uint32_t yawSum)
+/*Push do seg[], pri preteceni nastavi oveflow = 1*/
+static void push(uint8_t type, uint16_t len, uint32_t yawSum)
 {
     if (segCount < MAX_SEGMENTS)
     {
-        seg[segCount].type =
-            type;
-
-        seg[segCount].len =
-            len;
-
-        seg[segCount].yawSum =
-            yawSum;
+        seg[segCount].type = type;
+        seg[segCount].len = len;
+        seg[segCount].yawSum = yawSum;
 
         segCount++;
     }
@@ -182,35 +148,25 @@ static void push(uint8_t type,
     }
 }
 
-
-static uint8_t similar(const Segment *a,
-                       const Segment *b)
+/*rozhoduje, jestli jsou dva useky "totozne" - stejny typ a delka se lisi max o LEN_TOL_ABS_MM. Vraci 1 pri shode.*/
+static uint8_t similar(const Segment *a, const Segment *b)
 {
-    uint32_t la =
-        Track_lenMm(a->len);
+    uint32_t la = Track_lenMm(a->len);
+    uint32_t lb = Track_lenMm(b->len);
 
-    uint32_t lb =
-        Track_lenMm(b->len);
+    uint32_t diff = (la > lb) ? (la - lb) : (lb - la);
 
-    uint32_t diff =
-        (la > lb)
-        ? (la - lb)
-        : (lb - la);
-
-    uint32_t tol =
-        (la * LEN_TOL_PCT)
-        / 100;
+    uint32_t tol = (la * LEN_TOL_PCT) / 100;
 
     if (tol < LEN_TOL_ABS_MM)
         tol = LEN_TOL_ABS_MM;
 
-    return (a->type == b->type)
-            && (diff <= tol);
+    return (a->type == b->type) && (diff <= tol);
 }
 
 
-/* Signature */
-
+//mapovani
+/*updatuje vzor dokud nedosahne delky SIG_MM (dokonci se seg.)*/
 static void updateSignature(void)
 {
     uint32_t sum = 0;
@@ -219,122 +175,85 @@ static void updateSignature(void)
     if (sigCount)
         return;
 
-    for (i = 1;
-         i + 1 < segCount;
-         i++)
+    for (i = 1; i + 1 < segCount; i++)
     {
-        sum +=
-            Track_lenMm(
-                seg[i].len
-            );
+        sum += Track_lenMm(seg[i].len);
     }
 
     if (sum >= SIG_MM)
-        sigCount =
-            segCount - 2;
+        sigCount = segCount - 2;
 }
 
 
-/* Map */
 
+/*stavi mapu*/
 static void buildMap(uint8_t m)
 {
     uint8_t i;
     uint32_t pos = 0;
 
-    mapCnt =
-        m - 1;
+    mapCnt = m - 1;
 
-    for (i = 0;
-         i < mapCnt;
-         i++)
+    for (i = 0; i < mapCnt; i++)
     {
-        uint32_t l =
-            Track_lenMm(
-                seg[1 + i].len
-            );
-
-        lapMap[i].type =
-            seg[1 + i].type;
-
-        lapMap[i].len =
-            seg[1 + i].len;
-
-        lapMap[i].startMm =
-            (uint16_t)pos;
-
-        lapMap[i].lenMm =
-            (uint16_t)l;
-
-        lapMap[i].yawSum =
-            seg[1 + i].yawSum;
-
-        lapMap[i].predictedLen =
-            seg[1 + i].len;
+        uint32_t l = Track_lenMm(seg[1 + i].len);
 
 
-        /* Straight class */
+        lapMap[i].type = seg[1 + i].type;
+        lapMap[i].len = seg[1 + i].len;
+        lapMap[i].startMm = (uint16_t)pos;
+        lapMap[i].lenMm = (uint16_t)l;
+        lapMap[i].yawSum = seg[1 + i].yawSum;
+        lapMap[i].predictedLen = seg[1 + i].len;
 
-        lapMap[i].straightClass =
-            STRAIGHT_NONE;
+
+        
+        //typ roviny
+        lapMap[i].straightClass = STRAIGHT_NONE;    //default
 
         if (lapMap[i].type == STRAIGHT)
         {
             if (l >= LONG_STRAIGHT_MIN_MM)
             {
-                lapMap[i].straightClass =
-                    STRAIGHT_LONG;
+                lapMap[i].straightClass = STRAIGHT_LONG;
             }
             else
             {
-                lapMap[i].straightClass =
-                    STRAIGHT_SHORT;
+                lapMap[i].straightClass = STRAIGHT_SHORT;
             }
         }
-
-
         pos += l;
     }
 
-    lapMm =
-        pos;
+    lapMm = pos;
 }
 
 
-/* Localization start */
-
+//lokalizace
+/*prepnuti z mapovani do zavodu -  pripravi predikce a zavodni hodnoty*/
 static void initRaceTracking(void)
 {
     uint8_t j;
+    if (mapCnt == 0)
+        return;
 
-    for (j = 0;
-         j < mapCnt;
-         j++)
+    //nastaveni pred. rovinky na STRAIGHT_PREDICT_PCT z mapy - priblizeni se k zavodni rychlosti
+    for (j = 0; j < mapCnt; j++)       
     {
         if (lapMap[j].type == STRAIGHT)
         {
-            lapMap[j].predictedLen =
-                (uint16_t)(
-                    ((uint32_t)lapMap[j].len
-                    * STRAIGHT_PREDICT_PCT)
-                    / 100
+            lapMap[j].predictedLen = (uint16_t)(((uint32_t)lapMap[j].len * STRAIGHT_PREDICT_PCT)/ 100
                 );
         }
     }
 
 
-    if (mapCnt == 0)
-        return;
+  
 
 
-    raceIndex =
-        sigCount % mapCnt;
-
-    raceTicks =
-        seg[segCount - 1].len;
-
-    raceYawSum =
-        seg[segCount - 1].yawSum;
+    raceIndex = sigCount % mapCnt;
+    raceTicks = seg[segCount - 1].len;
+    raceYawSum = seg[segCount - 1].yawSum;
 
 
     racePendingType = 0xFF;
@@ -349,15 +268,13 @@ static void initRaceTracking(void)
 
     skipPredictionOnce = 0;
 
-    trackStatus =
-        TRACK_LOCALIZED;
+    trackStatus = TRACK_LOCALIZED;
 }
 
-
+/*kontrola, zda se projelo mapovaci kolo, pri splneni, se postavi mapa a inicializuje zavod*/
 static uint8_t checkLap(void)
 {
-    uint8_t closed =
-        segCount - 1;
+    uint8_t closed = segCount - 1;      //dokoncen je vzdy predposledni seg
 
     uint8_t j;
     uint8_t m;
@@ -365,41 +282,30 @@ static uint8_t checkLap(void)
     if (!sigCount)
         return 0;
 
-    if (closed
-        < 2 * sigCount + 1)
-    {
+    if (closed < 2 * sigCount + 1)      //musi byt nacten aspon 2x vzor
         return 0;
-    }
+    
 
-    m =
-        closed - sigCount;
+    m = closed - sigCount;              //okno velikosti vzoru
 
-    for (j = 0;
-         j < sigCount;
-         j++)
+    for (j = 0; j < sigCount; j++)
     {
-        if (!similar(
-                &seg[1 + j],
-                &seg[m + j]))
-        {
+        if (!similar(&seg[1 + j], &seg[m + j]))       //porovnani vzoru s aktualne projetymi useky
             return 0;
-        }
     }
 
     buildMap(m);
-
     lapDone = 1;
-
     initRaceTracking();
 
     return 1;
 }
 
 
-/* Prediction */
+//predikce
 
-static void updatePrediction(uint8_t index,
-                             uint16_t actualTicks)
+/*update predikce*/
+static void updatePrediction(uint8_t index, uint16_t actualTicks)
 {
     uint32_t predicted;
 
@@ -409,24 +315,18 @@ static void updatePrediction(uint8_t index,
     if (index >= mapCnt)
         return;
 
-    predicted =
-        lapMap[index].predictedLen;
+    predicted = lapMap[index].predictedLen;
+    //1:1 vahovani projeteho segmentu s mapou (2:2 z duvodu mozne rychle upravy na 3:1)
+    lapMap[index].predictedLen = (uint16_t)((2UL * predicted + 2UL * actualTicks + 2UL) / 4UL);         
 
-    lapMap[index].predictedLen =
-        (uint16_t)(
-            (2UL * predicted
-            + 2UL * actualTicks
-            + 2UL)
-            / 4UL
-        );
-        uint16_t minAllowed = (uint16_t)(((uint32_t)lapMap[index].len * 65UL) / 100UL);
+        uint16_t minAllowed = (uint16_t)(((uint32_t)lapMap[index].len * 65UL) / 100UL);  //65% z predchoziho min hranice, nasobeni pro jistotu v 32bit
         if (actualTicks < minAllowed)
         actualTicks = minAllowed;
 }
 
 
-/* Lost detection */
 
+/*nuluje promene na kandidata/skip/mismatch*/
 static void clearRaceCandidates(void)
 {
     racePendingType = 0xFF;
@@ -442,34 +342,19 @@ static void clearRaceCandidates(void)
 }
 
 
-static void startRelocalization(uint8_t state,
-                                uint16_t len,
-                                uint32_t yawSum)
+
+static void startRelocalization(uint8_t state, uint16_t len, uint32_t yawSum)
 {
-    trackStatus =
-        TRACK_LOST;
+    trackStatus = TRACK_LOST;
 
 
     relocHistoryCount = 0;
     relocCompletedTotal = 0;
-
-
-    relocStartType =
-        state;
-
-    relocCurrentType =
-        state;
-
-    relocCurrentLen =
-        len;
-
-    relocCurrentYawSum =
-        yawSum;
-
-
+    relocStartType = state;
+    relocCurrentType = state;
+    relocCurrentLen = len;
+    relocCurrentYawSum = awSum;
     relocFirstPartial = 1;
-
-
     relocPendingType = 0xFF;
     relocPendingCnt = 0;
     relocPendingYawSum = 0;
@@ -487,43 +372,32 @@ static uint8_t currentSegmentOverrun(void)
         return 0;
 
 
-    /* Straight */
-
-    if (lapMap[raceIndex].type
-        == STRAIGHT)
+    
+    //rovinka
+    if (lapMap[raceIndex].type == STRAIGHT)
     {
-        if (lapMap[raceIndex].predictedLen
-            == 0)
-        {
+        if (lapMap[raceIndex].predictedLen == 0)
             return 0;
-        }
+        
 
-        limit =
-            ((uint32_t)
-             lapMap[raceIndex].predictedLen
-             * STRAIGHT_OVERRUN_PCT)
-            / 100UL;
-
+        limit = ((uint32_t)lapMap[raceIndex].predictedLen * STRAIGHT_OVERRUN_PCT) / 100UL;
         return raceTicks > limit;
     }
 
 
-    /* Turn */
-
-    return percentExceeded32(
-        raceYawSum,
-        lapMap[raceIndex].yawSum,
-        TURN_OVERRUN_PCT
-    );
+    
+    //zatacka
+    return percentExceeded32(raceYawSum, lapMap[raceIndex].yawSum, TURN_OVERRUN_PCT );
 }
 
 
-/* Relocalization */
+//relokalizace
 
-static void addRelocHistory(uint8_t type,
-                            uint16_t len,
-                            uint32_t yawSum,
-                            uint16_t offset)
+/* Prida prejety seg. do historie pro hledani ztracene polohy.
+ * Historie - posuvne okno poslednich RELOC_HISTORY_LEN useku:
+ * Kdyz je plna, nejstarsi usek se zahodi.
+ * offset = poradi useku od zacatku hledani. */
+static void addRelocHistory(uint8_t type, uint16_t len, uint32_t yawSum, uint16_t offset)
 {
     uint8_t i;
 
@@ -531,43 +405,33 @@ static void addRelocHistory(uint8_t type,
         return;
 
 
-    if (relocHistoryCount
-        < RELOC_HISTORY_LEN)
+    if (relocHistoryCount < RELOC_HISTORY_LEN)
     {
-        i =
-            relocHistoryCount;
-
+        i = relocHistoryCount;
         relocHistoryCount++;
     }
     else
     {
-        for (i = 1;
-             i < RELOC_HISTORY_LEN;
-             i++)
+        for (i = 1; i < RELOC_HISTORY_LEN; i++)
         {
-            relocHistory[i - 1] =
-                relocHistory[i];
+            relocHistory[i - 1] = relocHistory[i];
         }
 
-        i =
-            RELOC_HISTORY_LEN - 1;
+        i = RELOC_HISTORY_LEN - 1;
     }
 
 
-    relocHistory[i].type =
-        type;
-
-    relocHistory[i].len =
-        len;
-
-    relocHistory[i].yawSum =
-        yawSum;
-
-    relocHistory[i].offset =
-        offset;
+    relocHistory[i].type = type;
+    relocHistory[i].len = len;
+    relocHistory[i].yawSum = yawSum;
+    relocHistory[i].offset = offset;
 }
 
-
+/*hodnoti kandidata: jak dobre zaznamenana jizda po ztrate stopy
+ * (relocHistory + prvni a otevreny usek) sedi na mapu, kdyz auto zacalo
+ * v segmentu startIndex. Vraci skore (nizsi = lepsi) nebo 0xFFFF = nesedi.
+ * Skore = penalizace za typ prvniho useku + prumerna odchylka
+ * delek rovinek a yaw zatacek v procentech. */
 static uint16_t scoreCandidate(uint8_t startIndex)
 {
     uint8_t i;
@@ -586,121 +450,82 @@ static uint16_t scoreCandidate(uint8_t startIndex)
     uint32_t straightScale = 1000;
 
 
-    /* Partial segment */
-
-    if (lapMap[startIndex].type
-        != relocStartType)
+    
+    //prvni segment - zacal se sledovat v prubehu - penalizace jen za spatny typ
+    if (lapMap[startIndex].type != relocStartType)
     {
-        score +=
-            RELOC_PARTIAL_TYPE_SCORE;
+        score += RELOC_PARTIAL_TYPE_SCORE;
     }
 
 
-    /* Open segment */
+   //aktualni segment - take jen typ, jeho delka jeste neni konecna
+    openIndex = mapOffset(startIndex, relocCompletedTotal + 1);
 
-    openIndex =
-        mapOffset(
-            startIndex,
-            relocCompletedTotal + 1
-        );
-
-    if (lapMap[openIndex].type
-        != relocCurrentType)
+    if (lapMap[openIndex].type != relocCurrentType)
     {
-        score +=
-            RELOC_OPEN_TYPE_SCORE;
+        score += RELOC_OPEN_TYPE_SCORE;
     }
 
 
-    /* Complete segments */
+    //dokoncene segmenty - typ musi sedet (jinak vyrazeni), secte se delka rovinek zaznamenanych a z mapy
+    
 
-    for (i = 0;
-         i < relocHistoryCount;
-         i++)
+    for (i = 0; i < relocHistoryCount; i++)
     {
-        mapIndex =
-            mapOffset(
-                startIndex,
-                relocHistory[i].offset
-            );
+        mapIndex =  mapOffset(startIndex, relocHistory[i].offset);
 
-        if (lapMap[mapIndex].type
-            != relocHistory[i].type)
+        if (lapMap[mapIndex].type != relocHistory[i].type)
         {
             return 0xFFFF;
         }
 
 
-        if (relocHistory[i].type
-            == STRAIGHT)
+        if (relocHistory[i].type == STRAIGHT)
         {
-            straightObserved +=
-                relocHistory[i].len;
+            straightObserved += relocHistory[i].len;
 
-            straightReference +=
-                lapMap[mapIndex].len;
+            straightReference += lapMap[mapIndex].len;
 
             straightCount++;
         }
     }
 
 
-    /* Straight scale */
+    /* Meritko rovinek - o kolik je jizda rychlejsi/pomalejsi nez mapa, pocita se az ze dvou rovinek */
 
-    if (straightCount >= 2
-        && straightReference != 0)
+    if (straightCount >= 2 && straightReference != 0)
     {
-        straightScale =
-            (straightObserved
-            * 1000UL)
-            / straightReference;
+        straightScale = (straightObserved * 1000UL) / straightReference;
     }
 
 
-    /* Segment score */
+     /* Skore segmentu: odchylka v % od mapy */
 
-    for (i = 0;
-         i < relocHistoryCount;
-         i++)
+    for (i = 0; i < relocHistoryCount; i++)
     {
-        mapIndex =
-            mapOffset(
-                startIndex,
-                relocHistory[i].offset
-            );
+        mapIndex = mapOffset(startIndex, relocHistory[i].offset);
 
 
-        if (relocHistory[i].type
-            == STRAIGHT)
+        if (relocHistory[i].type == STRAIGHT)
         {
             uint32_t expected;
             uint16_t metric;
 
-            if (straightCount < 2)
+            if (straightCount < 2)   // neni meritko -> rovinku neporovnavame
                 continue;
 
-
-            expected =
-                ((uint32_t)
-                 lapMap[mapIndex].len
-                 * straightScale)
-                / 1000UL;
+            // ocekavana delka - mapovana delka prepoctena na aktualni rychlost (vyuziti meritka)
+            expected = ((uint32_t) lapMap[mapIndex].len * straightScale) / 1000UL;
 
 
-            metric =
-                metricScore(
-                    relocHistory[i].len,
-                    expected,
-                    RELOC_STRAIGHT_TOL_PCT
-                );
+            metric = metricScore(relocHistory[i].len, expected, RELOC_STRAIGHT_TOL_PCT);
 
 
             if (metric == 0xFFFF)
                 return 0xFFFF;
 
 
-            metricSum +=
-                metric;
+            metricSum += metric;
 
             metricCount++;
         }
@@ -708,13 +533,8 @@ static uint16_t scoreCandidate(uint8_t startIndex)
         {
             uint16_t metric;
 
-
-            metric =
-                metricScore(
-                    relocHistory[i].yawSum,
-                    lapMap[mapIndex].yawSum,
-                    RELOC_TURN_TOL_PCT
-                );
+            // zatacka - rovnou yawSum (nezavisi na rychlosti) 
+            metric = metricScore(relocHistory[i].yawSum, lapMap[mapIndex].yawSum, RELOC_TURN_TOL_PCT);
 
 
             if (metric == 0xFFFF)
@@ -731,294 +551,193 @@ static uint16_t scoreCandidate(uint8_t startIndex)
 
     if (metricCount)
     {
-        score +=
-            (uint16_t)(
-                metricSum
-                / metricCount
-            );
+        /*skore = penalizace + prumerna odchylka */
+        score += (uint16_t)(metricSum / metricCount);
     }
 
 
     return score;
 }
 
-
+/* pokusi se najit polohu po ztrate stopy - ohodnoti kazdy segment mapy jako a nejlepsiho prijme
+ */
 static uint8_t tryRelocalize(void)
 {
     uint8_t i;
-
-    uint8_t bestStart =
-        0xFF;
-
+    uint8_t bestStart = 0xFF;
     uint16_t score;
-
-    uint16_t bestScore =
-        0xFFFF;
-
-    uint16_t secondScore =
-        0xFFFF;
+    uint16_t bestScore = 0xFFFF;
+    uint16_t secondScore = 0xFFFF;
 
 
     if (mapCnt == 0)
         return 0;
 
-
-    for (i = 0;
-         i < mapCnt;
-         i++)
+    // projde vsechny mozne starty, drzi nejlepsi a druhe nejlepsi skore
+    for (i = 0; i < mapCnt; i++)
     {
-        score =
-            scoreCandidate(i);
+        score = scoreCandidate(i);
 
 
         if (score < bestScore)
         {
-            secondScore =
-                bestScore;
-
-            bestScore =
-                score;
-
-            bestStart =
-                i;
+            secondScore = bestScore;
+            bestScore = score;
+            bestStart = i;
         }
         else if (score < secondScore)
         {
-            secondScore =
-                score;
+            secondScore = score;
         }
     }
 
-
-    if (bestStart == 0xFF
-        || bestScore > RELOC_SCORE_MAX)
+    // zadny kandidat neni dobry, nebo je nejlepsi moc slaby
+    if (bestStart == 0xFF || bestScore > RELOC_SCORE_MAX)
     {
         return 0;
     }
 
-
+    // kdyz existuje druhy kandidat, musi byt vzrazne horsi
     if (secondScore != 0xFFFF)
     {
         if (secondScore <= bestScore)
             return 0;
 
-        if ((secondScore - bestScore)
-            < RELOC_SCORE_MARGIN)
+        if ((secondScore - bestScore) < RELOC_SCORE_MARGIN)     //moc blizko u sebe
         {
             return 0;
         }
     }
 
 
-    /* Position restored */
+    //pri uspechu nastaveni zpet na zavod
 
-    raceIndex =
-        mapOffset(
-            bestStart,
-            relocCompletedTotal + 1
-        );
-
-
-    raceTicks =
-        relocCurrentLen;
-
-    raceYawSum =
-        relocCurrentYawSum;
-
-
+    raceIndex = mapOffset(bestStart,relocCompletedTotal + 1);       //aktualni usek = start + dokoncene useky + 1
+    raceTicks = relocCurrentLen;
+    raceYawSum = relocCurrentYawSum;
     clearRaceCandidates();
-
-
-    skipPredictionOnce = 1;
-
-    trackStatus =
-        TRACK_LOCALIZED;
+    skipPredictionOnce = 1;                                         //nebudou se aktualizovat predikce z neciste projetych useku
+    trackStatus = TRACK_LOCALIZED;
 
 
     return 1;
 }
 
-
+/*stav TRACK_LOST - sbira historii projetych segmentu (relocHistory) a po kazdem prechodu zkusi najit polohu (tryRelocalize) */
 static void updateLostTracking(uint8_t state,
                                uint32_t yawAbs)
 {
-    /* Current segment */
-
+    
+    //stav se shoduje s tim, ve kterem auto je
     if (state == relocCurrentType)
     {
-        relocCurrentLen +=
-            1 + relocPendingCnt;
-
-        relocCurrentYawSum +=
-            yawAbs
-            + relocPendingYawSum;
-
-
-        relocPendingType =
-            0xFF;
-
-        relocPendingCnt =
-            0;
-
-        relocPendingYawSum =
-            0;
+        relocCurrentLen += 1 + relocPendingCnt;
+        relocCurrentYawSum += yawAbs + relocPendingYawSum;
+        relocPendingType = 0xFF;
+        relocPendingCnt = 0;
+        relocPendingYawSum = 0;
 
 
         return;
     }
 
 
-    /* Candidate */
+    //Kandidat na novy usek - stav je jiny nez aktualni
 
     if (state == relocPendingType)
     {
+        // kandidat nebyl vyloucen
         relocPendingCnt++;
-
-        relocPendingYawSum +=
-            yawAbs;
+        relocPendingYawSum += yawAbs;
     }
     else
     {
-        relocCurrentLen +=
-            relocPendingCnt;
-
-        relocCurrentYawSum +=
-            relocPendingYawSum;
-
-
-        relocPendingType =
-            state;
-
-        relocPendingCnt =
-            1;
-
-        relocPendingYawSum =
-            yawAbs;
+        // predchozi kandidat byl vyloucen, vzorky vrat do aktualniho useku a zacni sledovat noveho kandidata
+        relocCurrentLen += relocPendingCnt;
+        relocCurrentYawSum += relocPendingYawSum;
+        relocPendingType = state;
+        relocPendingCnt = 1;
+        relocPendingYawSum =  yawAbs;
     }
 
 
-    if (relocPendingCnt
-        < MIN_SEG_SAMPLES)
+    if (relocPendingCnt < MIN_SEG_SAMPLES)      // kandidat je zatim kratky
     {
         return;
     }
 
 
-    /* Transition confirmed */
+    //aktualni segment dokoncen
 
-    if (relocFirstPartial)
+    if (relocFirstPartial) //prvni segment vyrazen (neni od zacatku)
     {
-        relocFirstPartial =
-            0;
+        relocFirstPartial = 0;
     }
     else
     {
+        // hotovy seggment do historie
         relocCompletedTotal++;
-
-
-        addRelocHistory(
-            relocCurrentType,
-            relocCurrentLen,
-            relocCurrentYawSum,
-            relocCompletedTotal
-        );
+        addRelocHistory(relocCurrentType, relocCurrentLen, relocCurrentYawSum, relocCompletedTotal);
     }
 
-
-    relocCurrentType =
-        relocPendingType;
-
-    relocCurrentLen =
-        relocPendingCnt;
-
-    relocCurrentYawSum =
-        relocPendingYawSum;
-
-
-    relocPendingType =
-        0xFF;
-
-    relocPendingCnt =
-        0;
-
-    relocPendingYawSum =
-        0;
-
-
-    tryRelocalize();
+    //kandidat se stava aktual. segmentem
+    relocCurrentType = relocPendingType;
+    relocCurrentLen = relocPendingCnt;
+    relocCurrentYawSum = relocPendingYawSum;
+    relocPendingType = 0xFF;
+    relocPendingCnt = 0;
+    relocPendingYawSum = 0;
+    tryRelocalize();        //zkusi najit polohu v mape
 }
 
 
-/* Localization */
+//Lokalizace
 
-static void updateRaceTracking(uint8_t state,
-                               uint32_t yawAbs)
+/*Sledovani polohy v zavode*/
+static void updateRaceTracking(uint8_t state, uint32_t yawAbs)
 {
     uint8_t currentType;
     uint8_t nextIndex;
     uint8_t nextType;
 
 
-    if (!lapDone
-        || mapCnt == 0)
+    if (!lapDone || mapCnt == 0)    // mapa neni hotova
+        return;
+    
+
+
+    if (trackStatus == TRACK_LOST)      //Lost status
     {
+        updateLostTracking(state, yawAbs);
         return;
     }
 
 
-    if (trackStatus
-        == TRACK_LOST)
-    {
-        updateLostTracking(
-            state,
-            yawAbs
-        );
-
-        return;
-    }
+    currentType = lapMap[raceIndex].type;
 
 
-    currentType =
-        lapMap[raceIndex].type;
-
-
-    nextIndex =
-        raceIndex + 1;
+    nextIndex = raceIndex + 1;
 
     if (nextIndex >= mapCnt)
         nextIndex = 0;
 
 
-    nextType =
-        lapMap[nextIndex].type;
+    nextType = lapMap[nextIndex].type;
 
 
-    /* Current segment */
-
+    
+    //aktualni segment sedi
     if (state == currentType)
     {
-        raceTicks +=
-            1
-            + racePendingCnt
-            + raceMismatchCnt;
-
-
-        raceYawSum +=
-            yawAbs
-            + racePendingYawSum
-            + raceMismatchYawSum;
-
-
+        // kandidati byli noise, jejich vzorky patri do aktualniho useku
+        raceTicks += 1 + racePendingCnt + raceMismatchCnt;
+        raceYawSum += yawAbs + racePendingYawSum + raceMismatchYawSum;
         clearRaceCandidates();
 
 
-        if (currentSegmentOverrun())
+        if (currentSegmentOverrun())  //segment je delsi nez dovoluje mapa
         {
-            startRelocalization(
-                currentType,
-                raceTicks,
-                raceYawSum
-            );
+            startRelocalization(currentType, raceTicks, raceYawSum);
         }
 
 
@@ -1026,14 +745,14 @@ static void updateRaceTracking(uint8_t state,
     }
 
 
-    /* Expected next segment */
-
+    
+    //stav se shoduje s ocekavanym nasledujicim segmentem
     if (state == nextType)
     {
         raceSkipCnt = 0;
         raceSkipYawSum = 0;
 
-        if (raceMismatchCnt)
+        if (raceMismatchCnt) //mismatch byl noise v prechodu - vzorky se prictou k aktual. seg.
         {
             raceTicks += raceMismatchCnt;
             raceYawSum += raceMismatchYawSum;
@@ -1062,22 +781,23 @@ static void updateRaceTracking(uint8_t state,
             && lapMap[raceIndex].straightClass == STRAIGHT_LONG
             && raceTicks < ((uint32_t)lapMap[raceIndex].len * 65UL) / 100UL)
         {
-            reqSamples = 14;   // vyžaduj 140 ms souvislého zatáčení místo 60 ms
-        }
-        if (racePendingCnt < MIN_SEG_SAMPLES)
+            reqSamples = 14;   // vyžaduj 140 ms souvislého zatáčení místo 60 ms pro dlouhou rovinku, ktera jeste nedojela do 65% (nakonec se nepouziva
+        }                      // -bylo lepsi auto stabilizovat nizsi rychlosti)
+        if (racePendingCnt < MIN_SEG_SAMPLES)  //nebo racePendingCnt < reqSamples
             return;
 
-        /* Transition confirmed */
+        //Prechod segmentu
         if (skipPredictionOnce)
             skipPredictionOnce = 0;
         else
-            updatePrediction(raceIndex, raceTicks);
+            updatePrediction(raceIndex, raceTicks);  //ulozi se zaznamenana delka
 
         raceIndex = nextIndex;
 
-        if (raceIndex == 0)
+        if (raceIndex == 0)     //projeti kola
             raceLapCount++;
 
+        //novy usek zacina vzorky z kandidata
         raceTicks = racePendingCnt;
         raceYawSum = racePendingYawSum;
 
@@ -1086,8 +806,8 @@ static void updateRaceTracking(uint8_t state,
     }
 
 
-    /* Skip short straight (index + 2) */
-
+    
+    //preskoceni kratke rovinky - mapa pomalejsi rychlost, pri zavode nemusi mit dostatek vzorku - preskoci do useku za ni
     if (mapCnt >= 3
         && nextType == STRAIGHT
         && lapMap[nextIndex].len <= SHORT_STRAIGHT_SKIP_MAX_TICKS)
@@ -1139,67 +859,43 @@ static void updateRaceTracking(uint8_t state,
     raceSkipYawSum = 0;
 
 
-    /* Unexpected state */
+    //necekany stav - nesedi aktualni, ani nasledujici stav ani skip
 
     if (racePendingCnt)
     {
-        raceTicks +=
-            racePendingCnt;
-
-        raceYawSum +=
-            racePendingYawSum;
-
-
-        racePendingType =
-            0xFF;
-
-        racePendingCnt =
-            0;
-
-        racePendingYawSum =
-            0;
+        //kandidat neprosel, vzorky patri aktual. segmentu
+        raceTicks += racePendingCnt;
+        raceYawSum += racePendingYawSum;
+        racePendingType = 0xFF;
+        racePendingCnt = 0;
+        racePendingYawSum = 0;
     }
 
 
     if (raceMismatchType == state)
     {
+        // stejny neocekavany stav pokracuje
         raceMismatchCnt++;
-
-        raceMismatchYawSum +=
-            yawAbs;
+        raceMismatchYawSum += yawAbs;
     }
     else
     {
-        raceTicks +=
-            raceMismatchCnt;
-
-        raceYawSum +=
-            raceMismatchYawSum;
-
-
-        raceMismatchType =
-            state;
-
-        raceMismatchCnt =
-            1;
-
-        raceMismatchYawSum =
-            yawAbs;
+        // jiny neocekavany stav: predchozi mismatch byl noise
+        raceTicks += raceMismatchCnt;
+        raceYawSum += raceMismatchYawSum;
+        raceMismatchType = state;
+        raceMismatchCnt = 1;
+        raceMismatchYawSum = yawAbs;
     }
 
-
-    if (raceMismatchCnt
-        >= LOST_MISMATCH_TICKS)
+    // neocekavany stav trva moc dlouho -> LOST
+    if (raceMismatchCnt >= LOST_MISMATCH_TICKS)
     {
-        startRelocalization(
-            state,
-            raceMismatchCnt,
-            raceMismatchYawSum
-        );
+        startRelocalization(state, raceMismatchCnt, raceMismatchYawSum);
     }
 }
 
-
+/*restart trati - vynulovani hodnot*/
 void Track_reset(void)
 {
     segCount = 0;
@@ -1229,8 +925,7 @@ void Track_reset(void)
     skipPredictionOnce = 0;
 
 
-    trackStatus =
-        TRACK_LOCALIZED;
+    trackStatus = TRACK_LOCALIZED;
 
 
     relocHistoryCount = 0;
@@ -1249,58 +944,43 @@ void Track_reset(void)
     relocPendingYawSum = 0;
 }
 
-
-uint8_t Track_update(uint8_t state,
-                     int32_t yaw)
+/*Zpracuje jeden vzorek (stav zatacky + yaw) - vola se z main kazdy vzorek*/
+uint8_t Track_update(uint8_t state, int32_t yaw)
 {
     Segment *cur;
 
-    uint32_t yawAbs =
-        absYaw(yaw);
+    uint32_t yawAbs = absYaw(yaw);
 
 
-    /* Race localization */
-
+    
+    //lokalizace behem zavodu
     if (lapDone)
     {
-        updateRaceTracking(
-            state,
-            yawAbs
-        );
-
+        updateRaceTracking(state,yawAbs);
         return 0;
     }
 
 
-    /* First segment */
-
+    
+    //prvni seg.
     if (segCount == 0)
     {
-        push(
-            state,
-            1,
-            yawAbs
-        );
-
+        push(state,1,yawAbs);
         return 0;
     }
 
 
-    cur =
-        &seg[segCount - 1];
+    cur = &seg[segCount - 1];
 
 
-    /* Same segment */
-
+    
+    //vzorek patri do aktual. segmentu
     if (state == cur->type)
     {
-        cur->len +=
-            1 + pendingCnt;
+        cur->len += 1 + pendingCnt;
 
 
-        cur->yawSum +=
-            yawAbs
-            + pendingYawSum;
+        cur->yawSum += yawAbs + pendingYawSum;
 
 
         pendingCnt = 0;
@@ -1312,50 +992,35 @@ uint8_t Track_update(uint8_t state,
     }
 
 
-    /* Candidate */
+    //vzorek je jiny nez aktualni usek - kandidat, po MIN_SEG_SAMPLES se zalozi novy seg.
 
     if (state == pendingType)
     {
+        //kandidat pokracuje
         pendingCnt++;
 
-        pendingYawSum +=
-            yawAbs;
+        pendingYawSum += yawAbs;
     }
     else
     {
-        cur->len +=
-            pendingCnt;
-
-
-        cur->yawSum +=
-            pendingYawSum;
-
-
-        pendingType =
-            state;
-
-        pendingCnt =
-            1;
-
-        pendingYawSum =
-            yawAbs;
+        //kandidat vyloucen, vrati vzorky do aktual. seg.
+        cur->len += pendingCnt;
+        cur->yawSum +=pendingYawSum;
+        pendingType = state;
+        pendingCnt = 1;
+        pendingYawSum = yawAbs;
     }
 
 
-    if (pendingCnt
-        < MIN_SEG_SAMPLES)
+    if (pendingCnt < MIN_SEG_SAMPLES)  //kandidat zatim moc kratky
     {
         return 0;
     }
 
 
-    /* New segment */
-
-    push(
-        pendingType,
-        pendingCnt,
-        pendingYawSum
-    );
+    
+    //novy segment
+    push(pendingType, pendingCnt, pendingYawSum);
 
 
     pendingType = 0xFF;
@@ -1363,61 +1028,58 @@ uint8_t Track_update(uint8_t state,
     pendingYawSum = 0;
 
 
-    updateSignature();
-
-
+    updateSignature();  
     return checkLap();
 }
 
-
+/*existuje vzor pro ukonceni mapovani*/
 uint8_t Track_sigReady(void)
 {
     return sigCount != 0;
 }
 
-
-uint8_t Track_isDone(void)
+/*true pri dokonceni mapovani*/
+uint8_t Track_isDone(void) 
 {
     return lapDone;
 }
 
-
+/*preteceni pole seg.*/
 uint8_t Track_overflow(void)
 {
     return overflow;
 }
 
-
+/*pocet segmentu v hotove mape*/
 uint8_t Track_mapCount(void)
 {
     return mapCnt;
 }
 
-
+/* Vraci ukazatel na i-ty segment hotove mapy*/
 const MapSeg *Track_mapGet(uint8_t i)
 {
     return &lapMap[i];
 }
 
-
+/*vraci delku mapy v mm*/
 uint32_t Track_lapLenMm(void)
 {
     return lapMm;
 }
 
 
-/* Localization */
 
+/*vraci stav localized/lost*/
 TrackStatus Track_status(void)
 {
     return trackStatus;
 }
 
-
+/*vraci typ aktualniho segmentu*/
 uint8_t Track_currentType(void)
 {
-    if (!lapDone
-        || mapCnt == 0)
+    if (!lapDone|| mapCnt == 0)
     {
         return 0xFF;
     }
@@ -1425,20 +1087,18 @@ uint8_t Track_currentType(void)
     return lapMap[raceIndex].type;
 }
 
-
+/*vraci typ nasledujiciho seg.*/
 uint8_t Track_nextType(void)
 {
     uint8_t nextIndex;
 
-    if (!lapDone
-        || mapCnt == 0)
+    if (!lapDone || mapCnt == 0)
     {
         return 0xFF;
     }
 
 
-    nextIndex =
-        raceIndex + 1;
+    nextIndex = raceIndex + 1;
 
 
     if (nextIndex >= mapCnt)
@@ -1448,17 +1108,16 @@ uint8_t Track_nextType(void)
     return lapMap[nextIndex].type;
 }
 
-
+/*vraci index aktual. seg.*/
 uint8_t Track_currentIndex(void)
 {
     return raceIndex;
 }
 
-
+/*vraci typ aktualni rovinky*/
 StraightClass Track_currentStraightClass(void)
 {
-    if (!lapDone
-        || mapCnt == 0)
+    if (!lapDone || mapCnt == 0)
     {
         return STRAIGHT_NONE;
     }
@@ -1467,20 +1126,18 @@ StraightClass Track_currentStraightClass(void)
         lapMap[raceIndex].straightClass;
 }
 
-
+/*vraci typ nasledujici rovinky*/
 StraightClass Track_nextStraightClass(void)
 {
     uint8_t nextIndex;
 
-    if (!lapDone
-        || mapCnt == 0)
+    if (!lapDone || mapCnt == 0)
     {
         return STRAIGHT_NONE;
     }
 
 
-    nextIndex =
-        raceIndex + 1;
+    nextIndex = raceIndex + 1;
 
 
     if (nextIndex >= mapCnt)
@@ -1491,13 +1148,13 @@ StraightClass Track_nextStraightClass(void)
         lapMap[nextIndex].straightClass;
 }
 
-
+/*Vrati pocet vzorku (ticku), ktere auto stravilo v aktualnim useku*/
 uint16_t Track_segmentTicks(void)
 {
     return raceTicks;
 }
 
-
+/*vraci pocet predicted ticku aktualniho seg.*/
 uint16_t Track_predictedTicks(void)
 {
     if (!lapDone
@@ -1510,23 +1167,21 @@ uint16_t Track_predictedTicks(void)
 }
 
 
-/* Turn progress */
 
+/*vraci procentualni prujezd zatackou*/
 uint8_t Track_turnProgressReached(uint8_t percent)
 {
     uint32_t refYaw;
     uint32_t threshold;
 
 
-    if (!lapDone
-        || mapCnt == 0)
+    if (!lapDone || mapCnt == 0)
     {
         return 0;
     }
 
 
-    if (lapMap[raceIndex].type
-        == STRAIGHT)
+    if (lapMap[raceIndex].type == STRAIGHT)
     {
         return 0;
     }
@@ -1536,30 +1191,23 @@ uint8_t Track_turnProgressReached(uint8_t percent)
         percent = 100;
 
 
-    refYaw =
-        lapMap[raceIndex].yawSum;
+    refYaw = lapMap[raceIndex].yawSum;
 
 
     if (refYaw == 0)
         return 0;
 
 
-    threshold =
-        (refYaw / 100UL)
-        * percent;
+    threshold = (refYaw / 100UL) * percent;
 
 
-    threshold +=
-        ((refYaw % 100UL)
-        * percent)
-        / 100UL;
+    threshold += ((refYaw % 100UL) * percent) / 100UL;
 
 
-    return raceYawSum
-            >= threshold;
+    return raceYawSum >= threshold;
 }
 
-
+/*vraci pocet ujetych kol*/
 uint8_t Track_raceLapCount(void)
 {
     return raceLapCount;

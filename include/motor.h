@@ -27,9 +27,7 @@
 #define H_MODE1_OFF() (H_MODE1_PORT &= ~H_MODE1_PIN)     //soft stopping
 
 
-// POZOR: po Motor_init() je P8.4 přepnutý na výstup časovače (PWM),
-// takže zápis do P8OUT na pin nemá žádný vliv. Rychlost se nastavuje
-// funkcí Motor_setSpeed(), ne těmito makry.
+
 #define H_ENABLE_ON()  (H_ENABLE_PORT |= H_ENABLE_PIN)   //go
 #define H_ENABLE_OFF() (H_ENABLE_PORT &= ~H_ENABLE_PIN)  //stop
 

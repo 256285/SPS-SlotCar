@@ -353,7 +353,7 @@ static void startRelocalization(uint8_t state, uint16_t len, uint32_t yawSum)
     relocStartType = state;
     relocCurrentType = state;
     relocCurrentLen = len;
-    relocCurrentYawSum = awSum;
+    relocCurrentYawSum = yawSum;
     relocFirstPartial = 1;
     relocPendingType = 0xFF;
     relocPendingCnt = 0;

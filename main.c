@@ -98,19 +98,20 @@ int main(void)
     Motor_setSpeed(SPEED_LEARN);
 
     //-----------program loop-----------
+        //-----------program loop-----------
     while (1)
-    {   
+    {
         //vzorkovani
         if (!Sample_ready())
             continue;
-        
-        
+
+
         //cteni gyroskopu a rozpoznavani zatacek
         readGyroscope();
         yaw = (int32_t)gyroZ - yawOffset;
         updateTurnState();
         updateOutputs();
-        
+
         if (warmup < WARMUP_SAMPLES) //warmup pro zrychleni na konst. rychlost - sviti CERVENA
         {
             warmup++;
@@ -121,23 +122,58 @@ int main(void)
             RGB_RED_OFF();
             Track_update(turnState, yaw);
             updateTrackStatusLEDs();
+
+            //blikani zadnimi LED pri stavbe mapy, 2 Hz
+            static uint16_t mapBlinkCnt   = 0;
+            static uint8_t  mapBlinkState = 0;
+
             //vars pro UART komunikaci
             static uint8_t  lastIDX   = 0xFF;
             static uint8_t  lastType  = 0;
             static uint32_t lastPred  = 0;
-            static uint32_t lastTicks = 0;   
+            static uint32_t lastTicks = 0;
             static uint16_t lastLap   = 0;
-
-            
 
             uint8_t idx = Track_currentIndex();
 
-            if (Track_isDone()) //dokonceno mapovani
+
+            //blikani pri mapovani
+            if (!Track_isDone())
+            {
+                mapBlinkCnt++;
+
+                if (mapBlinkCnt >= SAMPLE_RATE_HZ / 4)   // pulperioda 250 ms
+                {
+                    mapBlinkCnt = 0;
+                    mapBlinkState ^= 1;
+                }
+
+                if (mapBlinkState)
+                {
+                    LED_RL_ON();
+                    LED_RR_ON();
+                }
+                else
+                {
+                    LED_RL_OFF();
+                    LED_RR_OFF();
+                }
+            }
+            else if (mapBlinkState)         // mapa hotova, zhasni naposled
+            {
+                LED_RL_OFF();
+                LED_RR_OFF();
+                mapBlinkState = 0;
+            }
+
+
+            //---- UART log po dokonceni mapovani ----
+            if (Track_isDone())
             {
                 if (idx != lastIDX)
-                {   
+                {
                     if (lastIDX != 0xFF)
-                    {   //poslani info o predchozim sehmentu pri prejeti na novy
+                    {   //poslani info o predchozim segmentu pri prejeti na novy
                         UART_send_int(lastLap);   UART_send_string(",");
                         UART_send_int(lastIDX);   UART_send_string(",");
                         UART_send_int(lastType);  UART_send_string(",");
@@ -149,16 +185,17 @@ int main(void)
                     lastPred = Track_predictedTicks();
                     lastLap  = Track_raceLapCount();
                 }
-                //aktualizuje se dokud segment běží
-                lastTicks = Track_segmentTicks();       //presnejsi by to bylo rovnou v track.c, ale pro debug dostacujici
+                //aktualizuje se dokud segment bezi
+                lastTicks = Track_segmentTicks();
             }
 
 
             if (Track_overflow())
                 RGB_RED_ON();
-        }
-    }
-}
+        }   
+    }       
+}           
+
 
 
 
@@ -169,7 +206,7 @@ static void readGyroscope(void)
 
 
     I2C_read_byte(OUT_X_L, 6);  //precte X_L, X_H, Y_L, Y_H a Z_L, Z_H a ulozi je do RX_buffer
-    __delay_cycles(I2C_READ_DELAY); //nejspis zbytecne (uz mam strach mazat)
+    __delay_cycles(I2C_READ_DELAY); 
     while (RXByteCtr != 0);
 
     //vycten z RX_buffer a slozeni low a high do jedne 
